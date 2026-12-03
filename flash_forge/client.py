@@ -458,7 +458,7 @@ class TensorFoldClient:
             if resp.status_code == 200:
                 if "reasoning_budget_tokens" in removed:
                     self._reasoning_budget_tokens_rejected = True
-                if any(k in removed for k in grammar):
+                if "guided_choice" in removed:
                     self._structures_rejected = True
                 if "chat_template_kwargs" in removed:
                     self._chat_template_kwargs_rejected = True
