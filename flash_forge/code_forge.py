@@ -613,8 +613,10 @@ def _run_modular_suite(
 
 
 _TMPDIR_NORM_RE = re.compile(
-    r"(?:/private)?/var/folders/[^'\",\s/]+/[^'\",\s/]+/T/(?:tmp[A-Za-z0-9_]+|ff_exec_[A-Za-z0-9_]+)(?:/tmp[A-Za-z0-9_]+)*|"
-    r"(?:/private)?/tmp/(?:tmp[A-Za-z0-9_]+|ff_exec_[A-Za-z0-9_]+)(?:/tmp[A-Za-z0-9_]+)*"
+    r"(?:/private)?/var/folders/[^'\",\s/]+/[^'\",\s/]+/T/(?:tmp[A-Za-z0-9_]+|ff_exec_[A-Za-z0-9_]+)(?:/\.sb_dp)?(?:/tmp[A-Za-z0-9_]+)*|"
+    r"(?:/private)?/tmp/(?:tmp[A-Za-z0-9_]+|ff_exec_[A-Za-z0-9_]+)(?:/\.sb_dp)?(?:/tmp[A-Za-z0-9_]+)*|"
+    # Cortheon's own sandbox temp dir under any custom TMPDIR (e.g. containers, Orca, Hermes)
+    r"/[^'\"\s,:=;()\[\]{}]*/ff_exec_[A-Za-z0-9_]+(?:/\.sb_dp)?(?:/tmp[A-Za-z0-9_]+)*"
 )
 
 
