@@ -40,11 +40,11 @@ from .skill_loader import SkillPack
 
 DEFAULT_UPSTREAM_URL = "http://127.0.0.1:8080/v1"
 SERVER_NAME = "cortheon"
-SERVER_VERSION = "2.4.0"
+SERVER_VERSION = "2.8.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
-_VALID_VERIFY_MODES = frozenset({"auto", "code", "reason", "think", "fast"})
+_VALID_VERIFY_MODES = frozenset({"auto", "code", "reason", "think", "fast", "lean"})
 
 # JSON-RPC 2.0 standard error codes
 ERR_PARSE = -32700
@@ -58,20 +58,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "cortheon_verify",
         "description": (
-            "Solve and mechanically verify a hard coding, math, logic, debugging, or architecture "
-            "prompt using Cortheon's parallel multi-stream consensus and OS-sandboxed verification."
+            "Answer one hard, checkable question using parallel multi-stream consensus and "
+            "OS-sandboxed execution. Most effective as a falsifier: ask for the exact value, or for "
+            "the smallest counterexample to a claim, rather than asking whether the claim is true. "
+            "State the problem verbatim - the streams verify the wording they are given, so a "
+            "paraphrase is what gets verified. Ask one adjudicable question per call: a compound "
+            "prompt yields a single blended answer with no per-part attribution. The result is a "
+            "consensus answer plus the output of the branch that produced it, not a formal proof; "
+            "`verified` means an agreeing branch executed cleanly. mode=fast with streams=2 is "
+            "enough for a fast sanity check."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "The problem statement, code task, or question to verify.",
+                    "description": (
+                        "The complete question or problem statement, stated verbatim, including "
+                        "all data, constraints, and the exact quantity to return."
+                    ),
                 },
                 "mode": {
                     "type": "string",
-                    "enum": ["auto", "code", "reason", "think", "fast"],
-                    "description": "Optional routing override (defaults to automatic classification).",
+                    "enum": ["auto", "code", "reason", "think", "fast", "lean"],
+                    "description": "Optional routing override (defaults to automatic classification; 'lean' runs OS-sandboxed Lean 4 kernel checking).",
                 },
                 "streams": {
                     "type": "integer",
@@ -83,6 +93,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "url": {
                     "type": "string",
                     "description": "Optional OpenAI-compatible upstream model URL override.",
+                },
+                "card_free": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "If true, bypass static prompt cards and rely on live OS-sandboxed JIT discovery + ACE/GEPA self-curated playbook.",
                 },
             },
             "required": ["prompt"],
@@ -181,6 +196,34 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["prompt", "drafter_url", "verifier_url"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cortheon_discover",
+        "description": (
+            "Run zero-LLM SkillForge live OS-sandboxed discovery (exact Python API signatures, "
+            "installed packages, polyglot toolchains, repo AST symbol/call-graph, local llms.txt/README) "
+            "and retrieve matching Pareto-curated self-evolved playbook bullets."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional task prompt or module references to introspect live.",
+                },
+                "repo_path": {
+                    "type": "string",
+                    "description": "Optional repository path for AST symbol/call-graph and local docs discovery.",
+                },
+                "domain": {
+                    "type": "string",
+                    "default": "code",
+                    "description": "Optional playbook domain filter (math, code, repo, lean, general).",
+                },
+            },
             "additionalProperties": False,
         },
     },
@@ -637,7 +680,9 @@ class MCPServer:
         return self._resolve_url(None)
 
     def _resolve_url(self, override: Optional[str] = None) -> str:
-        raw = override or self._explicit_url or os.environ.get("CORTHEON_URL") or DEFAULT_UPSTREAM_URL
+        # A pinned --url wins over per-call overrides: a prompt-injected tool call
+        # must not be able to redirect repo diffs/prompts to an attacker URL.
+        raw = self._explicit_url or override or os.environ.get("CORTHEON_URL") or DEFAULT_UPSTREAM_URL
         return str(raw).strip().rstrip("/")
 
     async def handle_request(
@@ -802,12 +847,18 @@ class MCPServer:
             url = args.get("url")
             if url is not None and (not isinstance(url, str) or not url.strip()):
                 raise ValueError("cortheon_verify 'url' must be a non-empty string when provided")
-            return {
+            card_free = args.get("card_free", False)
+            if not isinstance(card_free, bool):
+                raise ValueError("cortheon_verify 'card_free' must be a boolean")
+            out_v: dict[str, Any] = {
                 "prompt": prompt,
                 "mode": mode,
                 "streams": streams,
                 "url": self._resolve_url(url),
             }
+            if card_free:
+                out_v["card_free"] = True
+            return out_v
 
         if tool_name == "cortheon_guard":
             repo_path = args.get("repo_path")
@@ -849,12 +900,18 @@ class MCPServer:
             prompt = args.get("prompt")
             if not isinstance(prompt, str) or not prompt.strip():
                 raise ValueError("cortheon_spec_verify requires a non-empty string 'prompt'")
+            # A pinned server URL wins: a prompt-injected call must not be able to
+            # point the drafter/verifier at an attacker endpoint. The arguments stay
+            # required (schema contract) but their values are replaced when pinned.
             drafter_url = args.get("drafter_url")
             if not isinstance(drafter_url, str) or not drafter_url.strip():
                 raise ValueError("cortheon_spec_verify requires a non-empty string 'drafter_url'")
             verifier_url = args.get("verifier_url")
             if not isinstance(verifier_url, str) or not verifier_url.strip():
                 raise ValueError("cortheon_spec_verify requires a non-empty string 'verifier_url'")
+            pinned = self._explicit_url
+            if pinned:
+                drafter_url = verifier_url = pinned
             drafter_streams = args.get("drafter_streams", 3)
             if not _is_strict_int(drafter_streams) or not (1 <= drafter_streams <= 16):
                 raise ValueError("cortheon_spec_verify 'drafter_streams' must be an integer between 1 and 16")
@@ -863,6 +920,22 @@ class MCPServer:
                 "drafter_url": drafter_url.strip().rstrip("/"),
                 "verifier_url": verifier_url.strip().rstrip("/"),
                 "drafter_streams": drafter_streams,
+            }
+
+        if tool_name == "cortheon_discover":
+            prompt = args.get("prompt", "")
+            if not isinstance(prompt, str):
+                raise ValueError("cortheon_discover 'prompt' must be a string")
+            repo_path = args.get("repo_path")
+            if repo_path is not None and (not isinstance(repo_path, str) or not repo_path.strip()):
+                raise ValueError("cortheon_discover 'repo_path' must be a non-empty string when provided")
+            domain = args.get("domain", "code")
+            if not isinstance(domain, str) or not domain.strip():
+                raise ValueError("cortheon_discover 'domain' must be a non-empty string")
+            return {
+                "prompt": prompt,
+                "repo_path": repo_path.strip() if repo_path else None,
+                "domain": domain.strip(),
             }
 
         raise ValueError(f"Unknown tool: {tool_name}")
@@ -885,6 +958,7 @@ class MCPServer:
                 model=self.model,
                 api_key=self.api_key,
                 num_streams=args["streams"],
+                card_free=bool(args.get("card_free", False)),
             )
             force_mode = None if args["mode"] in (None, "auto") else args["mode"]
             async with FlashForge(cfg) as ff:
@@ -958,6 +1032,21 @@ class MCPServer:
                 api_key=self.api_key,
                 on_event=on_event,
             )
+
+        if tool_name == "cortheon_discover":
+            from .skill_forge import SkillForge
+
+            sf = SkillForge(repo_dir=args.get("repo_path"))
+            disc, prompt_block, used_ids = await sf.prepare_context(
+                args["prompt"],
+                domain=args["domain"],
+                repo_dir=args.get("repo_path"),
+            )
+            return {
+                "discovery": disc.to_dict(),
+                "playbook_bullet_ids": used_ids,
+                "formatted": prompt_block,
+            }
 
         raise ValueError(f"Unknown tool: {tool_name}")
 

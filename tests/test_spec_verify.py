@@ -345,23 +345,37 @@ def test_disagreement_path_escalates_without_anchoring_wrong_numbers(tmp_path: P
 def test_tie_2_vs_2_rejected_and_escalated(tmp_path: Path):
     """A 2-vs-2 split across 4 drafter streams lacks strict unique majority and must escalate."""
 
-    async def _draft(spec: CallSpec) -> CompletionResult:
-        # Stagger 42, 43, 42, 43 so disagreement is seen before slot 3 completes
-        schedule = {
-            "spec_draft_pal_exact": (0.005, "42"),
-            "spec_draft_pal_alt_z3": (0.015, "43"),
-            "spec_draft_pal_sympy": (0.025, "42"),
-            "spec_draft_pal_skeptic": (0.035, "43"),
-        }
-        delay, val = schedule[spec.tag]
-        await asyncio.sleep(delay)
-        return _mk_res(f"```python\nprint('ANSWER: {val}')\n```", tag=spec.tag)
+    async def _run() -> Any:
+        first_two_done = asyncio.Event()
+        seen_first_two: set[str] = set()
 
-    drafter = _MockClient("tiny-4b", _draft)
-    verifier = _agreeing_verifier("99")
+        def _on_event(ev: dict[str, Any]) -> None:
+            if ev.get("event") == "slot_done":
+                role = str(ev.get("role", ""))
+                if role in {"pal_exact", "pal_alt_z3"}:
+                    seen_first_two.add(role)
+                    if len(seen_first_two) == 2:
+                        first_two_done.set()
 
-    trace = asyncio.run(
-        solve_spec_verify(
+        async def _draft(spec: CallSpec) -> CompletionResult:
+            # Ensure both divergent Wave-1 anchors finish sandbox verification BEFORE slots 3 & 4
+            # emit their answers so early-stop never races ahead of seeing the 2-vs-2 disagreement.
+            vals = {
+                "spec_draft_pal_exact": "42",
+                "spec_draft_pal_alt_z3": "43",
+                "spec_draft_pal_sympy": "42",
+                "spec_draft_pal_skeptic": "43",
+            }
+            if spec.tag in {"spec_draft_pal_sympy", "spec_draft_pal_skeptic"}:
+                await first_two_done.wait()
+            elif spec.tag == "spec_draft_pal_alt_z3":
+                await asyncio.sleep(0.01)
+            return _mk_res(f"```python\nprint('ANSWER: {vals[spec.tag]}')\n```", tag=spec.tag)
+
+        drafter = _MockClient("tiny-4b", _draft)
+        verifier = _agreeing_verifier("99")
+
+        return await solve_spec_verify(
             drafter,  # type: ignore[arg-type]
             verifier,  # type: ignore[arg-type]
             SkillPack(),
@@ -369,8 +383,10 @@ def test_tie_2_vs_2_rejected_and_escalated(tmp_path: Path):
             "Compute the exact answer. End with `ANSWER: <integer>`.",
             drafter_streams=4,
             min_consensus=2,
+            on_event=_on_event,
         )
-    )
+
+    trace = asyncio.run(_run())
     assert trace.accepted_by_drafter is False
     assert trace.escalated is True
     assert trace.drafter_verified_scripts == 4

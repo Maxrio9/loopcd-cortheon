@@ -19,10 +19,15 @@ from .engine import FlashForge, ForgeConfig
 from .evolve import (
     GateConfig,
     evaluate_generation_gate,
+    export_repair_trajectories_jsonl,
     export_weighted_curriculum,
     format_curriculum_plan,
     format_gate_decision,
+    format_repair_curriculum_plan,
+    fuse_mlx_adapter,
     load_outcomes_from_eval_json,
+    load_repair_trajectories,
+    load_task_ids_from_eval_json,
     merge_npz_adapters,
 )
 from .flywheel import export_dpo_jsonl, export_sft_jsonl, format_export_summary, harvest_from_results_dir
@@ -35,17 +40,19 @@ from .guard import (
     uninstall_git_hook,
 )
 from .integrations import ALL_HARNESSES, MCP_HARNESSES, install_commands, install_mcp
+from .lean_verify import LeanVerifyTrace
 from .mcp_server import run_stdio_server
 from .memory import EpisodicMemory
 from .progress import make_progress_callback
 from .reason_forge import ReasonForgeTrace
 from .replica_agent import ReplicaAgent, ReplicaConfig
 from .showdown import run_showdown
+from .skill_forge import SkillForge, discover_environment, format_playbook_table
 from .skill_loader import SkillPack
 from .spec_verify import solve_spec_verify
 from .think_forge import ThinkForgeTrace
 
-_VERSION = "2.4.0"
+_VERSION = "2.8.0"
 
 _STREAMS_HELP = (
     "Parallel verification streams (2, 4, or 8): "
@@ -73,7 +80,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_solve.add_argument("--url", default="http://127.0.0.1:8080/v1")
     p_solve.add_argument("--model", default=None, help="Optional model ID override when backend serves multiple models")
     p_solve.add_argument("--referee-url", default=None, help="Optional second model URL for Cross-Model Referee/Critic")
-    p_solve.add_argument("--mode", choices=["auto", "direct", "code", "reason", "think", "fast"], default="auto")
+    p_solve.add_argument("--mode", choices=["auto", "direct", "code", "reason", "think", "fast", "lean"], default="auto")
     p_solve.add_argument("--streams", type=int, default=4, help=_STREAMS_HELP)
     p_solve.add_argument("--deep", action="store_true")
     p_solve.add_argument("--hardware", choices=["auto", "single_gpu", "multi_gpu", "api"], default="auto", help="Hardware parallelism profile (default: auto)")
@@ -82,6 +89,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_solve.add_argument("--gate-margin", type=float, default=0.35, help="Minimum router logprob margin required to escalate out of direct")
     p_solve.add_argument("--no-strict-gates", action="store_true", help="Disable strict escalation confidence & domain eligibility gates")
     p_solve.add_argument("--no-memory", action="store_true")
+    p_solve.add_argument("--card-free", action="store_true", help="Bypass static prompt cards; use SkillForge JIT discovery + ACE/GEPA self-curated playbook")
+    p_solve.add_argument("--active-probe", action="store_true", help="Allow model-directed live sandbox REPL API/environment probing before solving")
     p_solve.add_argument("--record-flywheel", action="store_true", help="Auto-record verified Wave-2 rescue pairs to ~/.cortheon/flywheel.jsonl")
     p_solve.add_argument("--flywheel-path", default=None, help="Optional custom JSONL path for --record-flywheel")
     p_solve.add_argument("-q", "--quiet", action="store_true", help="Suppress live per-slot progress lines on stderr")
@@ -124,12 +133,13 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_repo.add_argument("--apply", action="store_true", help="Write winning verified patch back to the repo")
     p_repo.add_argument("task")
 
-    p_dev = sub.add_parser("dev", help="Autonomous multi-file DevForge agent with ephemeral git worktree racing")
+    p_dev = sub.add_parser("dev", help="Autonomous multi-file RepoForge v2 agent with OS-sandboxed ephemeral git worktree racing")
     p_dev.add_argument("--repo", required=True)
     p_dev.add_argument("--verify", required=True)
     p_dev.add_argument("--url", default="http://127.0.0.1:8080/v1")
     p_dev.add_argument("--streams", type=int, default=4, help=_STREAMS_HELP)
     p_dev.add_argument("--apply", action="store_true", help="Apply winning verified multi-file patch to repo")
+    p_dev.add_argument("-q", "--quiet", action="store_true", help="Suppress live per-slot progress lines on stderr")
     p_dev.add_argument("task")
 
     p_agent = sub.add_parser("agent", help="Run full autonomous ReplicaAgent (BrainState + tools + B=3 forks + Referee Gate)")
@@ -144,6 +154,18 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     p_mem = sub.add_parser("memory", help="Inspect episodic reflexion memory")
     p_mem.add_argument("--limit", type=int, default=20)
+
+    p_skills = sub.add_parser(
+        "skills",
+        help="SkillForge: run live JIT OS-sandboxed API/AST/docs discovery or inspect/prune the ACE/GEPA self-curated playbook",
+    )
+    p_skills.add_argument("action", choices=["list", "discover", "prune"], default="list", nargs="?")
+    p_skills.add_argument("--prompt", default="", help="Optional prompt/module reference for `discover`")
+    p_skills.add_argument("--repo", default=None, help="Optional repo path for AST/llms.txt discovery or repo playbook")
+    p_skills.add_argument("--domain", default=None, help="Optional domain filter (math, code, repo, lean)")
+    p_skills.add_argument("--bullet-id", default=None, help="Bullet ID to prune when action=prune")
+    p_skills.add_argument("--playbook", default=None, help="Optional custom playbook JSON path")
+    p_skills.add_argument("--json", dest="as_json", action="store_true")
 
     p_inst = sub.add_parser(
         "install-commands",
@@ -252,16 +274,24 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_evo.add_argument("--out-dir", default="evolve_out", help="Output directory for weighted DPO/SFT curriculum")
     p_evo.add_argument("--gate-base", default=None, help="Baseline eval JSON for dual-regime statistical gating")
     p_evo.add_argument("--gate-cand", default=None, help="Candidate eval JSON for dual-regime statistical gating")
-    p_evo.add_argument("--gate-arm", default=None, help="Optional arm name if eval JSON is multi-arm")
+    p_evo.add_argument("--gate-arm", default=None, help="Optional single-shot arm name if eval JSON is multi-arm")
     p_evo.add_argument("--gate-verified-base", default=None, help="Optional verified-consensus baseline JSON")
     p_evo.add_argument("--gate-verified-cand", default=None, help="Optional verified-consensus candidate JSON")
+    p_evo.add_argument("--gate-verified-arm", default=None, help="Optional verified-regime arm name (defaults to --gate-arm)")
     p_evo.add_argument("--min-gain", type=int, default=1, help="Minimum net single-shot problems fixed (default: 1)")
     p_evo.add_argument("--max-regressions", type=int, default=2, help="Maximum allowed single-shot regressions (default: 2)")
+    p_evo.add_argument("--repair-trajectories", default=None, help="JSON/JSONL of multi-turn repair trajectories to export for mlx-lm/TRL")
+    p_evo.add_argument("--exclude-ids-from", nargs="+", default=None, help="Held-out eval JSON(s) whose task IDs are strictly excluded from training")
+    p_evo.add_argument("--clean-only", action="store_true", help="Only keep warning-clean (Tests+Clean) repair trajectories")
     p_evo.add_argument("--merge-adapters", nargs="+", default=None, help="Two or more .npz adapter files to merge")
     p_evo.add_argument("--weights", nargs="+", type=float, default=None, help="Optional weights matching --merge-adapters")
     p_evo.add_argument("--no-sign-consensus", action="store_true", help="Use plain weighted average instead of sign-consensus")
     p_evo.add_argument("--trim-density", type=float, default=1.0, help="Fraction of top-magnitude weights kept per tensor (0, 1]")
     p_evo.add_argument("--out", default=None, help="Output .npz path when using --merge-adapters")
+    p_evo.add_argument("--fuse-base-model", default=None, help="Base MLX model directory for verified mlx_lm.fuse")
+    p_evo.add_argument("--fuse-adapter", default=None, help="LoRA adapter dir or TIES .npz soup to fuse into base model")
+    p_evo.add_argument("--fuse-adapter-config", default=None, help="Optional adapter_config.json path when fusing a .npz soup")
+    p_evo.add_argument("--fuse-out", default=None, help="Output fused MLX model directory")
     p_evo.add_argument("--json", dest="as_json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -271,6 +301,41 @@ def main(argv: Optional[list[str]] = None) -> None:
         return
 
     if args.cmd == "evolve":
+        if args.fuse_base_model or args.fuse_adapter or args.fuse_out:
+            if not (args.fuse_base_model and args.fuse_adapter and args.fuse_out):
+                raise SystemExit("`cortheon evolve --fuse-*` requires --fuse-base-model, --fuse-adapter, and --fuse-out")
+            audit = fuse_mlx_adapter(
+                Path(args.fuse_base_model),
+                Path(args.fuse_adapter),
+                Path(args.fuse_out),
+                adapter_config_path=Path(args.fuse_adapter_config) if args.fuse_adapter_config else None,
+            )
+            if args.as_json:
+                print(json.dumps(audit.to_dict(), indent=2))
+            else:
+                print(
+                    f"[Cortheon Evolve] Verified MLX fuse: {audit.changed_tensors}/{audit.total_tensors} tensors modified "
+                    f"-> {audit.save_path}\n  sha256: {audit.sha256}"
+                )
+            return
+
+        if args.repair_trajectories:
+            excl_ids: set[str] = set()
+            for ep in (args.exclude_ids_from or []):
+                excl_ids.update(load_task_ids_from_eval_json(Path(ep)))
+            trajs = load_repair_trajectories(Path(args.repair_trajectories))
+            _, r_summary = export_repair_trajectories_jsonl(
+                trajs,
+                Path(args.out_dir),
+                exclude_ids=excl_ids,
+                clean_only=bool(args.clean_only),
+            )
+            if args.as_json:
+                print(json.dumps(r_summary.to_dict(), indent=2))
+            else:
+                print(format_repair_curriculum_plan(r_summary))
+            return
+
         if args.merge_adapters:
             if not args.out:
                 raise SystemExit("`cortheon evolve --merge-adapters` requires `--out merged.npz`")
@@ -292,15 +357,16 @@ def main(argv: Optional[list[str]] = None) -> None:
             return
 
         if args.gate_base and args.gate_cand:
+            ver_arm = args.gate_verified_arm or args.gate_arm
             base_s = load_outcomes_from_eval_json(Path(args.gate_base), arm=args.gate_arm)
             cand_s = load_outcomes_from_eval_json(Path(args.gate_cand), arm=args.gate_arm)
             base_v = (
-                load_outcomes_from_eval_json(Path(args.gate_verified_base), arm=args.gate_arm)
+                load_outcomes_from_eval_json(Path(args.gate_verified_base), arm=ver_arm)
                 if args.gate_verified_base
                 else None
             )
             cand_v = (
-                load_outcomes_from_eval_json(Path(args.gate_verified_cand), arm=args.gate_arm)
+                load_outcomes_from_eval_json(Path(args.gate_verified_cand), arm=ver_arm)
                 if args.gate_verified_cand
                 else None
             )
@@ -399,7 +465,7 @@ def main(argv: Optional[list[str]] = None) -> None:
 
         async def _run_spec() -> None:
             _, on_event = make_progress_callback(quiet=args.quiet or args.as_json)
-            skills = SkillPack.load()
+            skills = SkillPack()
             mem = EpisodicMemory(enabled=False)
             async with (
                 TensorFoldClient(base_url=args.drafter_url, api_key=args.drafter_api_key, model=args.drafter_model) as drafter,
@@ -532,6 +598,31 @@ def main(argv: Optional[list[str]] = None) -> None:
         mem.close()
         return
 
+    if args.cmd == "skills":
+        sf = SkillForge(playbook_path=args.playbook, repo_dir=args.repo)
+        if args.action == "discover":
+            disc = discover_environment(args.prompt, repo_dir=args.repo)
+            if args.as_json:
+                print(json.dumps(disc.to_dict(), indent=2))
+            else:
+                print(disc.format_prompt_block(max_chars=4000) or "(no live environment symbols discovered)")
+            return
+        if args.action == "prune":
+            if not args.bullet_id:
+                raise SystemExit("`cortheon skills prune` requires `--bullet-id <id>`")
+            ok = sf.playbook.prune_bullet(args.bullet_id)
+            if args.as_json:
+                print(json.dumps({"pruned": ok, "bullet_id": args.bullet_id}))
+            else:
+                print(f"[SkillForge] Pruned {args.bullet_id}: {ok}")
+            return
+        bullets = sf.playbook.list_bullets(domain=args.domain)
+        if args.as_json:
+            print(json.dumps([b.to_dict() for b in bullets], indent=2))
+        else:
+            print(format_playbook_table(bullets))
+        return
+
     if args.cmd == "solve":
         prompt = args.prompt
         if prompt.startswith("@"):
@@ -546,6 +637,8 @@ def main(argv: Optional[list[str]] = None) -> None:
                 num_streams=args.streams,
                 deep=args.deep,
                 enable_memory=not args.no_memory,
+                card_free=bool(args.card_free),
+                active_repl_probe=bool(args.active_probe),
                 record_flywheel=args.record_flywheel,
                 flywheel_path=Path(args.flywheel_path) if args.flywheel_path else None,
                 hardware_profile=args.hardware,
@@ -566,6 +659,13 @@ def main(argv: Optional[list[str]] = None) -> None:
                         f"[CodeForge] winner={res.raw_trace.winner_name} "
                         f"aborted={res.raw_trace.early_aborted_slots} "
                         f"redteam_kills={len(res.raw_trace.redteam_valid_kills)} wave2={res.raw_trace.wave2_triggered}"
+                    )
+                    print(res.answer)
+                elif isinstance(res.raw_trace, LeanVerifyTrace):
+                    print(
+                        f"[LeanVerify] verified={res.raw_trace.verified} clean={res.raw_trace.winner_clean} "
+                        f"winner={res.raw_trace.winner_name} aborted={res.raw_trace.early_aborted_slots} "
+                        f"repairs={res.raw_trace.repairs_used}"
                     )
                     print(res.answer)
                 else:
@@ -620,6 +720,7 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     if args.cmd == "dev":
         async def _run_dev() -> None:
+            _, on_event = make_progress_callback(quiet=args.quiet)
             async with FlashForge(ForgeConfig(base_url=args.url, num_streams=args.streams)) as ff:
                 res = await run_dev_forge(
                     client=ff.client,
@@ -630,8 +731,14 @@ def main(argv: Optional[list[str]] = None) -> None:
                     verify_cmd=args.verify,
                     num_streams=args.streams,
                     apply_winner=args.apply,
+                    on_event=on_event,
                 )
-                print(f"[DevForge] ok={res.ok} winner={res.winner_name} files={res.touched_files} wave2={res.wave2_triggered} rt_kills={len(res.redteam_kills)} wall={res.wall_s:.1f}s")
+                print(
+                    f"[RepoForge v2] ok={res.ok} clean={res.winner_clean} winner={res.winner_name} "
+                    f"files={res.touched_files} aborted={res.early_aborted_slots} "
+                    f"repairs={res.repairs_used} wave2={res.wave2_triggered} "
+                    f"rt_kills={len(res.redteam_kills)} wall={res.wall_s:.1f}s"
+                )
                 if res.diff_text:
                     print(res.diff_text[:3000])
                 if not res.ok:

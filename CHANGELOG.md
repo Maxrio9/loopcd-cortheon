@@ -5,6 +5,82 @@ All notable changes to Cortheon are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0] - 2026-12-03
+
+### Added
+- **`SkillForge` — Unified Card-Free JIT Environment Discovery, ACE Self-Curating Playbook & GEPA Pareto Gate (`flash_forge/skill_forge.py`, `tests/test_skill_forge.py`):**
+  - Lets local models **bypass static hand-authored prompt cards (`_skill/cards/*.md`)** and discover live ground-truth APIs, toolchains, AST symbol graphs, and curated recipes themselves inside Cortheon's OS sandbox (`macos-seatbelt` / `linux-bwrap`):
+    1. **Just-In-Time Active Environment Discovery (`discover_environment`, `extract_ast_callgraph`, `run_active_repl_probe`):** Sub-second OS-sandboxed Python introspection (`inspect.signature`, `dir()`, `__doc__`, installed package versions), polyglot compiler/toolchain detection, Python + C/C++ header AST call-graph extraction, read-only local `llms.txt` / `AGENTS.md` / `CLAUDE.md` / `README.md` discovery, and optional model-directed Active REPL probing (`--active-probe`).
+    2. **ACE Self-Curating Playbook (`PlaybookStore`, `reflect_trace_delta`):** Atomic JSON playbook (`~/.cortheon/playbook.json` + repo-local `.cortheon/playbook.json`) updated via incremental `ADD` / `REFINE` / `PRUNE` deltas from raw execution traces — never rewriting from scratch, with deterministic hygiene guards (blocking platitudes, memorized task answers, oversized rules, and PII), token-Jaccard deduplication (`>=0.55`), token-budgeted Pareto retrieval (`<=4` active bullets, `<=360` tokens), and live helpful/harmful outcome attribution with automatic eviction of degrading rules.
+    3. **GEPA Pareto Replay Gate (`pareto_gate_bullet`, `ReplayBank`):** Replays candidate playbook bullets against real stored sandbox failures and promotes to `status="active"` strictly on Pareto improvement (`wins >= 1`, `regressions == 0`), keeping un-verified `probation` bullets out of default inference prompts.
+  - Wired across `ReasonForge`, `CodeForge v9`, `RepoForge v2`, `FlashForge` (`ForgeConfig.card_free`, `enable_skill_forge`, `active_repl_probe`), CLI (`cortheon solve --card-free --active-probe`, `cortheon skills list|discover|prune`), Python SDK (`cortheon.SkillForge`, etc.), and native MCP (`cortheon_discover` tool + `card_free` param on `cortheon_verify`).
+  - **Live Card-Free vs Static Cards Ablation Receipt (`results/skillforge_card_free_ablation_qwen25_7b.json`, `Qwen2.5-7B-Instruct-4bit`, `macos-seatbelt`):**
+    - *Zero-Prior Unfamiliar API Discovery (`chronoforge`, `n=16`):* `vanilla_blind` `5/16 (31.3%)` & `static_cards_only` `5/16 (31.3%)` → **`skillforge_card_free` `14/16 (87.5%)`** (`+10/−1`, exact McNemar **`p = 0.0117*`**; pure JIT discovery without un-gated probation bullets reached **`15/16 = 93.8%`**, `+10/−0`, **`p = 0.00195**`** — motivating strict `active`-only default retrieval).
+    - *Official `EleutherAI/hendrycks_math` Level 3–5 (`n=30` held-out):* `static_cards` `16/30 (53.3%)` (`3.83` calls, `12.83s`) → **100% Card-Free `skillforge_card_free` `20/30 (66.7%)`** (`2.87` calls, `8.10s` — **`1.58×` faster**, `+13.3 pts`, `+7/−3`, `p = 0.3438`).
+    - *Pooled Card-Free vs Static Cards (`n=46`):* **`21/46 (45.7%) → 34/46 (73.9%)` (`+28.3 pts`, paired `+17 / −4`, exact McNemar `p = 0.0072**`)** with zero hand-authored static cards.
+
+## [2.7.0] - 2026-12-03
+
+### Added
+- **`RepoForge v2` — OS-Sandboxed Streaming Multi-File Repo Racing & TIR Self-Repair (`flash_forge/dev_agent.py`, `flash_forge/repo_index.py`, `tests/test_repo_forge_v2.py`):**
+  - Upgrades multi-file repository patching (`cortheon dev`, `run_repo_forge` / `RepoForgeResult`) with OS-sandboxed ephemeral `git worktree` verification (`macos-seatbelt` / `linux-bwrap`), polyglot source slicing (`.py`, `.c`/`.h`/`.cpp`/`.hpp`, `.f90`, `.rs`, `.go`, `.ts`/`.js`), streaming `asyncio.wait(FIRST_COMPLETED)` Wave-1 racing with early-abort once `>=2` warning-clean green worktrees pass, budgeted inline Wave-1 & Wave-2 compiler/test TIR self-repair, non-regressive clean-diff hygiene ranking (`check_python_hygiene` + compiler warnings), universal `on_event` streaming, `enable_thinking` toggle for generic `mlx-lm`/OpenAI backends, and structured `repair_trajectories` logging.
+  - Hardens `flash_forge/repo_index.py` with relative-indentation-preserving unique `<<<SEARCH>>>` matching, whitespace-tolerant delimiters, and safe markdown-header fenced-block fallback (with path-traversal refusal).
+  - **Live 6-Task Multi-File Polyglot Receipt (`results/repoforge_v2_multifile_qwen36_35b.json`):** Across 4 Python + 2 C++20 `-Wall -Wextra -Werror` multi-file git repos (graded by hidden test suites, `6/6` planted controls verified) on `Qwen3.6-35B-A3B-MLX-4bit` (`enable_thinking=False`), `RepoForge v2` tripled single-shot pass rate from **`1/6 (16.7%)` → `3/6 (50.0%)` (`+33.3 pts`, zero regressions `+2/−0`, directional `p = 0.5000`)**, with `3/3` warning-clean winners, `4` early-aborted slots, and `6` TIR repairs. *(Honest small-model boundary: on 4-bit 7B `Qwen2.5-7B-Instruct-4bit`, both Vanilla and RepoForge v2 scored `0/6` on 5–6-file hidden suites.)*
+- **Sandboxed Lean 4 Formal Proof Verifier (`flash_forge/lean_verify.py`, `mode="lean"`, `tests/test_lean_verify.py`):**
+  - Adds deterministic Lean 4 prompt routing (`flash_forge/router.py`), OS-sandboxed `lean` / `lake env lean` kernel verification (`flash_forge/engine.py`, `cortheon solve --mode lean`, MCP `cortheon_verify(mode="lean")`, `cortheon doctor` optional `lean4` probe), comment-aware zero-cheat auditing (rejecting `sorry`, `admit`, `axiom`, `unsafe`, `implemented_by`, `@[extern`), verbatim theorem/lemma signature locking, parallel tactic racing with early-abort on the first clean kernel-checked proof, and compiler-feedback TIR tactic repair emitting `repair_trajectories`.
+- **200-Task Zero-Leakage Pure Self-Play `Cortheon Evolve v2` Dual-Regime Win (`results/official_math_evolve2_scale200_qwen25_7b.json`):**
+  - Scaled oracle-free pure self-play on official `EleutherAI/hendrycks_math` Level 3–5 (`counting_and_probability` + `number_theory`, `200` disjoint train / `50` locked test, `0` ID/text overlap, `0` teacher model, `0` oracle labels during harvest): harvested `148/200 (74.0%)` mechanically verified `>=2`-PAL tasks + `16` verified multi-turn TIR repairs (`188` train / `16` valid rows, `dropped_leakage=0`).
+  - **Causal Over-Training vs. Early-Stopping Ablation & Dual-Regime Gate (`Qwen2.5-7B-Instruct-4bit`):**
+    - *Gen-1a (`118` iters, over-trained past `iter=25` `val_loss` min `0.084 → 0.104`, TIES `sha256: 6a3bbe05`, `168/735` tensors fused):* `pal_b1` dipped `27/50 → 25/50` (`+4/−6`), `reasonforge_w1` held `33/50 → 33/50` (`+3/−3`) → automatically **`REJECTED`** by `cortheon evolve` (`composite = −43.0`).
+    - *Gen-1b (`25` iters, val-loss early-stopped `0.245 → 0.084 / 0.086`, TIES `sha256: 76581a52`, `168/735` tensors fused):* lifted **BOTH** `pal_b1` (`27/50 → 29/50`, `54.0% → 58.0%`, `+4/−2`) **AND** `reasonforge_w1` (`33/50 → 35/50`, `66.0% → 70.0%`, `+3/−1`, `27%` faster `558.1s → 408.0s`) → **`ACCEPTED`** by `cortheon evolve`'s dual-regime gate!
+    - **Full End-to-End Stack (`Gen-0 pal_b1` → `Gen-1b reasonforge_w1`):** **`27/50 (54.0%) → 35/50 (70.0%)` (`+16.0 pts`, paired `+10 / −2`, exact McNemar `p = 0.0386*`)**; pooled runtime consensus lift across all 3 checkpoints (`n=150`): **`81/150 (54.0%) → 101/150 (67.3%)` (`+26 / −6`, `p = 0.000535***`)**.
+  - Added `arms[arm]["results"]` schema support to `load_outcomes_from_eval_json` (`flash_forge/evolve.py`).
+- **PyPI Packaging Metadata & OIDC Publishing Checklist (`pyproject.toml`, `PUBLISH_PYPI.md`):** Added complete PyPI classifiers, keywords, license, author, and project URLs verified cleanly via `pyproject-build` + `twine check`, alongside a 30-second PyPI OIDC Trusted Publisher activation guide.
+
+## [2.6.1] - 2026-12-03
+
+### Fixed
+- **Fail-Closed `mode="think"` & `ForgeResult.verified` Propagation (`flash_forge/engine.py`, `tests/test_guard_and_mcp.py`):** Explicitly propagates `bool(ttrace.quant_verified)` into `ForgeResult.verified` for `mode="think"` (matching the `"done"` completion event) and changes `ForgeResult.verified`'s default from `True` to `False` (fail-closed), so MCP `cortheon_verify` callers no longer receive `verified: true` when a `think` quantitative check failed or was skipped.
+- **Polyglot Code-Block Fence Tag in `FlashForge.solve` (`flash_forge/engine.py`):** Formats compiled `CodeForge v9` answers with `trace.target_language` (e.g. `cpp`, `rust`, `fortran`, `c`, `go`) instead of hardcoding `python`.
+
+## [2.6.0] - 2026-12-01
+
+### Added
+- **CodeForge v9 — Polyglot Compiler-Feedback + Warning-Clean ("Tests + Clean") TIR Gate & Smart Brute-Fuzz (`flash_forge/code_forge.py`, `tests/test_code_forge_v9.py`):**
+  - Adds first-class OS-sandboxed compiled-language support for **C, C++20, Fortran (including OpenMP), Rust, and Go** (`detect_target_language`, `_solve_compiled_code`) compiling with strict warning/sanitizer flags (`-Wall -Wextra -Wpedantic`, `-fsanitize=address,undefined` with graceful fallback, `gfortran`/`ifx`, `rustc -O`, `go build` + `go vet`), feeding exact compiler errors, warning lines, sanitizer traps, and sample diffs back into inline TIR self-repair.
+  - Adds a zero-dependency **Python Static Hygiene Gate** (`check_python_hygiene`) catching `SyntaxWarning`, bare `except:`, mutable default args, wildcard imports, duplicate dict keys, and tuple assertions with strictly non-regressive clean-code tiebreaking and optional surgical clean-up (`max_clean_repairs=1`, 0% pass-rate regression guarantee).
+  - Adds **Smart-Triggered Sound Brute-Fuzzing** (`brute_fuzz_mode="smart"`) and **Budgeted Wave-1 Inline TIR Repair** (`max_wave1_repairs_total=2`) to cut redundant calls on easy unanimous multi-sample problems while keeping zero-regression counterexample protection on fragile/thin-sample/Wave-2 tasks.
+  - Emits structured multi-turn `repair_trajectories` across both `CodeForge v9` and `ReasonForge v5` (`flash_forge/reason_forge.py`).
+  - **Live Polyglot C++20 `"Tests + Clean"` & Evolve v2 Receipt (`results/official_cpp20_codeforge_v9_evolve2_qwen25_7b.json`):** Across 20 held-out C++20 tasks on `Qwen2.5-7B-Instruct-4bit` (`clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -fsanitize=address,undefined`, hidden judge tests), `CodeForge v9` lifted `vanilla_b1` from `7/20 → 10/20` (`35% → 50%`, `+15.0 pts` Tests + Clean, `9/20 → 12/20` Passes Tests), beating compute-matched `blind_retry_b2` (`8/20 = 40%` Clean / `10/20` Tests) by `+10.0 pts`; pooled across Base + Gen-1 (`n=40`), `CodeForge v9` achieved `17/40 → 24/40` Passes Tests (`+8/−1`, exact McNemar `p = 0.039*`) and `13/40 → 19/40` Tests + Clean (`+7/−1`).
+- **Cortheon Evolve v2 — Multi-Turn Repair-Trajectory Curriculum, Verified `mlx_lm.fuse` & Dual-Regime CLI Gate (`flash_forge/evolve.py`, `flash_forge/cli.py`, `tests/test_evolve.py`):**
+  - Adds `RepairTrajectory`, `export_repair_trajectories_jsonl`, and `cortheon evolve --repair-trajectories --exclude-ids-from <eval.json> --clean-only` exporting 4-tier weighted (`3.5×` counterexample repair, `3.0×` disagreement rescue, `2.5×` compiler/clean TIR repair, `1.0×` fast distill), PII-scrubbed, zero-leakage multi-turn chat JSONL for `mlx-lm --mask-prompt` / TRL.
+  - Adds `fuse_mlx_adapter()` (`cortheon evolve --fuse-base-model --fuse-adapter --fuse-out`) mechanically asserting `changed_tensors > 0` post-fuse so inference servers can never silently bypass LoRA adapters.
+  - Adds `--gate-verified-arm` to `cortheon evolve` for distinct single-shot + runtime-verified dual-regime McNemar gating (verified live: caught a silent overfit on 16-task C++20 training despite a `63%` val-loss drop `0.317 → 0.116`, rolling back automatically with `composite=-41.25`).
+- **First-Class C, C++, Fortran, OpenMP, and MPI Support in `cortheon guard` & `tools` (PR `#18` by `@BonkusCheemus`):** Adds native OS-sandboxed compiled reproducers and syntax checks (`gcc`/`clang`/`g++`/`clang++`/`gfortran`/`ifx`/`mpicc`/`mpicxx`/`mpif90`/`mpirun`, OpenMP & MPI flags) in `flash_forge/guard.py` and `flash_forge/tools.py`.
+- **`llama.cpp` Native Per-Request `reasoning_budget_tokens` (PR `#13` by `@DonnieFi`, closes `#10`):** Sends `reasoning_budget_tokens` to `llama-server` (`owned_by == "llamacpp"`) with graceful 400/422 fallback and adds `gemma-4` / `bonsai` to `_REASONING_MODEL_ID_RE`.
+- **Optional Rust ReasonForge CLI (PR `#7` by `@Droptops`):** Adds an optional Rust orchestrator (`rust/`) with early-stop AIME voting, per-slot progress streaming, and CI parity + bubblewrap isolation checks.
+
+### Fixed
+- **Loopback Proxy Bypass (PR `#12` by `@DonnieFi`, closes `#9`):** `localhost`, IPv4 loopback, and IPv6 loopback (`[::1]`) bypass `HTTP_PROXY` / `HTTPS_PROXY` in `flash_forge/client.py` and `flash_forge/proxy.py`, while remote upstreams still trust environment proxies.
+- **Non-Dict `/v1/models` `capabilities` Probe Crash (PR `#11` by `@ivanfioravanti`):** Guards list/non-dict `capabilities`, `reasoning`, `supported_efforts`, and `meta` in `TensorFoldClient.probe()` and tightens TensorFold native detection to TensorFold-specific keys.
+- **Unverified `mode="fast"` Reporting & MCP Contract (PRs `#14` & `#15` by `@JordiPosthumus`):** Sets `verified=False` for single-pass `mode="fast"` results in `flash_forge/engine.py` and clarifies `cortheon_verify`'s single-question verbatim falsifier contract in `flash_forge/mcp_server.py`.
+- **`diff_probe` Isolation & Tempdir Normalization (PR `#16` by `@Mikehutu`):** Runs `diff_probe()` inside a fresh `.sb_dp` subdirectory pinned under the sandbox root so coarse filesystem timestamps and test artifacts never mask `__created_files__`.
+
+## [2.5.0] - 2026-11-28
+
+### Added
+- **CodeForge v8 — Inline Wave-1 TIR Self-Repair & Sound-Oracle Brute-Force Differential Fuzzer (`flash_forge/code_forge.py`, `tests/test_code_forge_v8.py`):**
+  - Adds inline Wave-1 Executable TIR Self-Repair (`max_code_repairs=1`) feeding exact failing public-sample diffs back into the failing branch in-place without discarding sound algorithms.
+  - Adds Stage-3.5 Sound-Oracle Brute-Force Differential Fuzzer & Minimal Counterexample TIR Repair (`enable_brute_fuzz=True`): synthesizes an independent `solve_brute(inp)` + `gen_tests()`, **strictly gated on 100% pass of verbatim official public samples** (0% false positives), promotes correct siblings or discovers the minimal proven counterexample `(inp, expected, got)` to repair subtle boundary/algorithm bugs (`v8_ce_surgical` / `v8_ce_rewrite`).
+  - **Official 32/32 LiveCodeBench v6 Hard Receipt (`results/official_lcb_v6_hard_codeforge_v8_glm53.json`):** Reached **`23/32 (71.9%)`** `[54.6, 84.4]` on `GLM-5.3-Flash-TFQ3`, beating Vanilla (`12/32`) by **`+34.4 pts` with ZERO REGRESSIONS (`+11 / −0`, exact McNemar `p = 0.000977***`)**, beating `CodeForge v6` (`16/32`) by **`+21.9 pts` (`+8/−1`, `p = 0.039*`)**, eliminating `v7`'s lone regression (`abc394_f` → AC 43/43), and rescuing live hidden-test bugs via `v8_ce_rewrite` on `abc393_e` and `abc398_d` (AC 43/43 each). *(Honest compute tradeoff vs `v7`: `8.28` vs `6.19` avg calls and `244.9s` vs `165.3s` avg wall for zero-regression brute-force counterexample protection.)*
+- **First Live End-to-End Zero-Leakage `Cortheon Evolve` Closed-Loop LoRA Receipt (`results/official_aime2025_evolve_qwen25_7b.json`):**
+  - Harvested `38/40` oracle-free `>=2`-PAL verified Python scripts from disjoint Gauntlet-I + Gauntlet-II Math+Logic (`0%` AIME overlap; `disagreement_rescue: 3` @ `3×`, `crash_rescue: 17` @ `2×`, `fast_distill: 18` @ `1×` → `51` weighted train + `7` valid rows), trained dual-seed `mlx-lm` LoRA adapters on `Qwen2.5-7B-Instruct-4bit` (`50` iters, `11.53M` params, val loss `1.076 → 0.777 / 0.707`), merged via `cortheon evolve --merge-adapters` pure-NumPy TIES sign-consensus (`224` tensors, `sha256: c4c0f5b4`), and direct-fused `336/735` 4-bit tensors.
+  - On held-out 30/30 `MathArena/aime_2025` (`temp=0.0`), **`vanilla_b1`** rose **`0/30 → 3/30 (+10.0 pts, +3/−0, ACCEPTED by the McNemar gate; directional at n=30, p=0.2500)`** demonstrating zero-shot prose transfer from disjoint Python-verified traces, while **`pal_b1`** stayed flat at **`2/30 → 2/30 (+1/−1, p=1.0000)`** and was cleanly **`REJECTED`** by Cortheon Evolve's non-regression gate.
+- **Independent 30/30 `ReasonForge v5` AIME 2025 Replication:** Re-running full 30/30 `MathArena/aime_2025` on `GLM-5.3-Flash-TFQ3` with the empty-zero fast-exit sentinel guard replicated `25/30 (83.3%)` on the exact same 25/30 problems (`0` flips, `115.9s` avg, `8.13` calls).
+
+### Fixed
+- **Pi Print-Mode `/cortheon` Extension Guard (PR `#8` by `@frankekn`):** Added `ctx.hasUI` guards around `ctx.ui.*` calls in the generated Pi `/cortheon` extension (`flash_forge/install_commands.py`) so invoking `/cortheon` in non-interactive Pi print mode (`pi -p`) no longer crashes.
+
 ## [2.4.0] - 2026-11-28
 
 ### Added
@@ -76,6 +152,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Universal Drop-In Proxy (`cortheon proxy`) & Automatic Death-Spiral Rescue:** OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) proxy with transparent tool-turn passthrough and automatic `B=3` graveyard backtracking when agentic tool loops stall.
 - **Fresh-Clone Reproducibility & Statistics (`bench/fetch_datasets.py`, `bench/stats.py`):** Official dataset fetcher, exact McNemar p-values, Wilson confidence intervals, and full benchmark ledger (`BENCHMARKS.md`, `GETTING_STARTED.md`).
 
+[2.6.1]: https://github.com/ashhart/Cortheon/compare/v2.6.0...v2.6.1
+[2.6.0]: https://github.com/ashhart/Cortheon/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/ashhart/Cortheon/compare/v2.4.0...v2.5.0
+[2.4.0]: https://github.com/ashhart/Cortheon/compare/v2.3.1...v2.4.0
+[2.3.1]: https://github.com/ashhart/Cortheon/compare/v2.3.0...v2.3.1
+[2.3.0]: https://github.com/ashhart/Cortheon/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/ashhart/Cortheon/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/ashhart/Cortheon/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/ashhart/Cortheon/releases/tag/v2.0.0

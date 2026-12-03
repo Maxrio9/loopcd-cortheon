@@ -4,10 +4,39 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cortheon"
-version = "2.4.0"
-description = "Execution-verified parallel consensus, Live Web Cockpit, CodeForge v7 streaming, SpecVerify, polyglot proof-carrying diff guard (SARIF + hooks), self-play DPO flywheel, and MCP server for local models."
+version = "2.8.0"
+description = "LoopCD-Logits + Patch 0050 + Gated Cortheon on Cortheon v2.8.0: SkillForge, ReasonForge v5, CodeForge v9 polyglot TIR, RepoForge v2, sandboxed Lean 4 proof verifier, Evolve v2, Live Web Cockpit, SpecVerify, polyglot HPC diff guard, and MCP server."
 readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Cortheon and LoopCD-Cortheon contributors"}]
 requires-python = ">=3.11"
+keywords = [
+    "llm",
+    "verification",
+    "consensus",
+    "mcp",
+    "code-generation",
+    "formal-verification",
+    "lean4",
+    "sandbox",
+    "lora",
+    "local-llm",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = [
     "httpx>=0.27",
     "sympy>=1.13",
@@ -26,6 +55,12 @@ test = ["pytest>=8.0"]
 [project.scripts]
 cortheon = "cortheon.cli:main"
 flash-forge = "flash_forge.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Maxrio9/loopcd-cortheon"
+Repository = "https://github.com/Maxrio9/loopcd-cortheon"
+Issues = "https://github.com/Maxrio9/loopcd-cortheon/issues"
+Changelog = "https://github.com/Maxrio9/loopcd-cortheon/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["cortheon*", "flash_forge*"]

@@ -129,7 +129,8 @@ def _sep(before: str) -> str:
 
 
 def _fenced(before: str, lang: str, code: str) -> str:
-    return f"{_sep(before)}```{lang}\n{code.rstrip(' \t\r\n')}\n```\n"
+    body = code.rstrip(" \t\r\n")
+    return f"{_sep(before)}```{lang}\n{body}\n```\n"
 
 
 def has_fence(text: str) -> bool:

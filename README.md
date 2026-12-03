@@ -131,7 +131,7 @@ See [`patches/README.md`](patches/README.md) for patch-by-patch details.
 ## How it works
 
 - **LoopCD-Logits.** Inkling 2 Mini runs its shared recurrent core 3 times per token. `LoopCD-Logits` keeps all 3 core passes intact, runs an independent pass-1 reference coda with control/thinking delimiters shielded bitwise, and adaptively contrasts final vs. early logits (`0.5`). The model commits to answers instead of spinning in loops.
-- **Gated Cortheon.** Requests are routed dynamically: easy prompts stay **direct**, hard math goes to **reason** (parallel execution-verified Python/SymPy/Z3 consensus with Wave-1 early abort), coding goes to **CodeForge**, and architecture/design questions go to **think**. A hardware gate reads your GPU's concurrency scaling curve so verification only spends parallel streams where they pay off on a single card.
+- **Gated Cortheon (`v2.8.0` base).** Built on upstream `ashhart/Cortheon v2.8.0` (**SkillForge** card-free JIT discovery & ACE/GEPA playbook, **ReasonForge v5**, **CodeForge v9** polyglot TIR, **RepoForge v2**, sandboxed **Lean 4** prover, **Cortheon Evolve v2**, and optional **Rust orchestrator**). Requests route dynamically: easy prompts stay **direct**, hard math goes to **reason** (parallel execution-verified Python/SymPy/Z3 consensus with Wave-1 early abort), coding goes to **CodeForge**, Lean theorems go to **lean**, and architecture/design questions go to **think**. A hardware gate reads your GPU's concurrency scaling curve so verification only spends parallel streams where they pay off on a single card.
 - **Patch 0050 (`stray_rescue`).** Recovers usable tool calls or code blocks emitted outside expected parser delimiters — both inside TensorFold (`TF_INKLING2_STRAY_CALLS=1`) and client-side across Ollama, vLLM, SGLang, llama.cpp, and LM Studio (`flash_forge/stray_rescue.py`).
 
 ## Benchmark summary
@@ -151,8 +151,8 @@ Full paired statistics, confidence intervals, raw receipts, and negative ablatio
 
 ## Branches
 
-- **`main`** *(default)* — verified stack built on Cortheon v2.4.0 (`86/130` in D4 head-to-head).
-- **`cortheon-v2.6.0`** — upstream Cortheon v2.6.0 port (`79/130` vs `86/130`, `p = 0.09` on single GPU where stricter gating routes more `lcb_hard` items direct).
+- **`main`** *(default)* — verified LoopCD-Logits + Patch 0050 + Gated Cortheon stack upgraded onto upstream **`Cortheon v2.8.0`** (`SkillForge`, `CodeForge v9`, `RepoForge v2`, Lean 4 verifier, `Evolve v2`, Rust CLI); paired D1–D3 benchmark receipts were recorded on `v2.4.0`.
+- **`cortheon-v2.6.0`** — preserved `Cortheon v2.6.0` head-to-head comparison branch (`79/130` vs `86/130`, `p = 0.09` on single GPU where stricter gating routes more `lcb_hard` items direct).
 
 ## Repository layout
 

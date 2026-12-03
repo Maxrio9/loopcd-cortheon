@@ -7,11 +7,12 @@ import re
 from typing import TYPE_CHECKING, Literal, Optional
 
 from .client import TensorFoldClient
+from .lean_verify import is_lean_prompt
 
 if TYPE_CHECKING:
     from .hardware import ParallelismPolicy
 
-TaskMode = Literal["fast", "direct", "code", "reason", "think"]
+TaskMode = Literal["fast", "direct", "code", "reason", "think", "lean"]
 EscalationMode = Literal["code", "reason", "think"]
 BudgetProfile = Literal["default", "direct_code"]
 
@@ -268,6 +269,16 @@ def deterministic_pre_route(
             escalated=False,
             gate_reason="strict_constraint_guard",
         )
+    if is_lean_prompt(text):
+        return RouteDecision(
+            mode="lean",
+            proposed_mode="lean",
+            confidence=1.0,
+            margin=None,
+            deterministic=True,
+            escalated=True,
+            gate_reason="lean_proof_guard",
+        )
     if _is_short_factual(text):
         return RouteDecision(
             mode="direct",
@@ -280,6 +291,11 @@ def deterministic_pre_route(
         )
     return None
 
+
+async def classify_task(client: TensorFoldClient, prompt: str) -> TaskMode:
+    """Classify a user prompt into 'fast', 'code', 'reason', 'think', or 'lean' in ~100ms."""
+    dec = await route_task(client, prompt, strict_gates=False)
+    return dec.mode
 
 async def route_task(
     client: TensorFoldClient,

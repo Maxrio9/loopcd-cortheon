@@ -189,12 +189,15 @@ def _build_macos_seatbelt_profile(resolved_tmpdir: Path) -> str:
     )
 
 
-def _make_rlimit_preexec(timeout_s: float) -> Optional[Callable[[], None]]:
+def _make_rlimit_preexec(
+    timeout_s: float, *, allow_large_as: bool = False
+) -> Optional[Callable[[], None]]:
     """Build a POSIX ``preexec_fn`` enforcing CPU time and 64 MiB file-size limits.
 
     Note: ``RLIMIT_AS`` is intentionally omitted on macOS ARM64 / OpenBLAS setups
     where NumPy, SymPy, and Z3 reserve large virtual address spaces without
-    consuming physical RAM.
+    consuming physical RAM, and when ``allow_large_as=True`` (e.g. compiled
+    sanitizers like ASan or Lean 4 that map large virtual arenas).
     """
     if resource is None:
         return None
@@ -203,7 +206,7 @@ def _make_rlimit_preexec(timeout_s: float) -> Optional[Callable[[], None]]:
 
     def _apply_limits() -> None:
         limits = [(resource.RLIMIT_CPU, cpu_limit), (resource.RLIMIT_FSIZE, fsize_limit)]
-        if sys.platform.startswith("linux"):
+        if sys.platform.startswith("linux") and not allow_large_as:
             limits.append((resource.RLIMIT_AS, 4 * 1024**3))
         for res_id, limit in limits:
             try:
@@ -343,11 +346,13 @@ def run_python(
     python_bin: Optional[str] = None,
     unsafe_no_sandbox: bool = False,
     ro_paths: Optional[list[str]] = None,
+    allow_large_as: bool = False,
 ) -> ExecResult:
     """Execute Python code in an isolated temp directory with OS-level containment.
 
     ``ro_paths`` names extra directories (a workspace or worktree under test) that the code may read but not
     write; the Linux bwrap backend mounts only these, never the user's home or the whole root.
+    ``allow_large_as`` omits the Linux 4 GiB ``RLIMIT_AS`` cap for compiled/sanitizer/Lean runs that reserve large virtual shadow arenas.
 
     By default, wraps execution with the strongest available OS sandbox reported by
     :func:`sandbox_backend` (macOS Seatbelt ``sandbox-exec``, Linux ``bwrap``, or
@@ -430,7 +435,11 @@ def run_python(
         else:
             cmd = [py, str(script_path)]
 
-        preexec_fn = _make_rlimit_preexec(timeout_s) if os.name == "posix" else None
+        preexec_fn = (
+            _make_rlimit_preexec(timeout_s, allow_large_as=allow_large_as)
+            if os.name == "posix"
+            else None
+        )
 
         proc = subprocess.Popen(
             cmd,

@@ -144,7 +144,7 @@ def test_client_complete_rescues_plain_calls_only():
                 "choices": [{"message": {"content": msg_content, "reasoning_content": ""}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5},
             }
-            return httpx.Response(200, text=json.dumps(body)), None
+            return httpx.Response(200, text=json.dumps(body)), None, payload
 
         client._http = AsyncMock()
         client._http.get = AsyncMock(

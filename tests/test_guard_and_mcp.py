@@ -436,6 +436,7 @@ def test_mcp_protocol_lifecycle_tools_list_and_error_handling():
         "cortheon_guard",
         "cortheon_doctor",
         "cortheon_spec_verify",
+        "cortheon_discover",
     }
     assert "prompt" in tools["cortheon_verify"]["inputSchema"]["required"]
     assert "repo_path" in tools["cortheon_guard"]["inputSchema"]["required"]
@@ -694,7 +695,7 @@ def test_mcp_stdio_dual_framing_ndjson_and_content_length():
     assert msg1["id"] == "utf8—✅"
     assert msg1["result"]["protocolVersion"] == "2025-03-26"
     assert msg2["id"] == 99
-    assert len(msg2["result"]["tools"]) == 4
+    assert len(msg2["result"]["tools"]) == 5
 
 
 def test_guard_untracked_file_preexisting_bug_and_lgtm_prose_trap(tmp_path: Path):
@@ -841,7 +842,7 @@ def test_mcp_stdio_real_subprocess_handshake():
         assert len(lines) == 3
         r_init, r_list, r_ping = (json.loads(ln.decode("utf-8")) for ln in lines)
         assert r_init["result"]["serverInfo"]["name"] == "cortheon"
-        assert len(r_list["result"]["tools"]) == 4
+        assert len(r_list["result"]["tools"]) == 5
         assert r_ping["result"] == {}
     finally:
         if proc.poll() is None:
@@ -1053,4 +1054,53 @@ def test_mcp_closed_stdout_pipe_cancels_inflight_call():
 
     asyncio.run(_run_scenario())
     assert cancelled_seen[0] is True
+
+
+def test_mcp_cortheon_verify_think_mode_reports_quant_verified_accurately(monkeypatch):
+    """Regression: `mode='think'` must propagate `ttrace.quant_verified` into ForgeResult.verified
+    (and MCP `cortheon_verify` output) instead of falling back to True when quant check failed/skipped."""
+    from flash_forge.client import ModelCapabilities
+    from flash_forge.engine import ForgeResult
+    from flash_forge.think_forge import ThinkForgeTrace
+
+    # Defense-in-depth: ForgeResult defaults fail-closed to verified=False
+    assert ForgeResult(mode="think", answer="draft").verified is False
+
+    async def _fake_probe(self):
+        return ModelCapabilities(model_id="mock-local", context_length=32768)
+
+    monkeypatch.setattr("flash_forge.client.TensorFoldClient.probe", _fake_probe)
+    server = MCPServer(default_url="http://127.0.0.1:19997/v1")
+
+    for quant_ok in (False, True):
+        async def _fake_think(**kwargs):
+            return ThinkForgeTrace(
+                final_answer=f"council synthesis (quant={quant_ok})",
+                quant_verified=quant_ok,
+            )
+
+        monkeypatch.setattr("flash_forge.engine.solve_open_ended", _fake_think)
+        resp = asyncio.run(
+            server.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 901 if not quant_ok else 902,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "cortheon_verify",
+                        "arguments": {
+                            "prompt": "Compare Raft vs Paxos trade-offs for geo-replicated metadata.",
+                            "mode": "think",
+                            "streams": 2,
+                        },
+                    },
+                }
+            )
+        )
+        assert resp is not None and "result" in resp
+        assert resp["result"]["isError"] is False
+        payload = json.loads(resp["result"]["content"][0]["text"])
+        assert payload["mode"] == "think"
+        assert payload["verified"] is quant_ok
+
 

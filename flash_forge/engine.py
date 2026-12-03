@@ -21,11 +21,13 @@ from .hardware import (
     infer_hardware_profile,
     probe_live_scaling,
 )
+from .lean_verify import LeanVerifyTrace, solve_lean
 from .memory import EpisodicMemory
 from .reason_forge import ReasonForgeTrace, _answers_equivalent, solve_reasoning
 from .router import RouteDecision, TaskMode, classify_task, route_task
 from .sandbox import extract_python_code, run_in_ephemeral_worktree
 from .schemas import LESSON_DISTILL_SCHEMA
+from .skill_forge import SkillForge
 from .skill_loader import SkillPack
 from .think_forge import ThinkForgeTrace, solve_open_ended
 
@@ -57,6 +59,10 @@ class ForgeConfig:
     direct_max_tokens: int = 8192
     fallback_to_direct_on_error: bool = True
     request_timeout_s: float = 900.0
+    enable_skill_forge: bool = True
+    card_free: bool = False
+    active_repl_probe: bool = False
+    playbook_path: Optional[Path] = None
 
 
 def _native_direct_spec(
@@ -184,7 +190,7 @@ class ForgeResult:
     wall_s: float = 0.0
     token_stats: dict[str, int] = field(default_factory=dict)
     lesson_learned: Optional[str] = None
-    verified: bool = True
+    verified: bool = False
     flywheel_recorded: bool = False
     route_decision: Optional[RouteDecision] = None
     hardware_policy: Optional[ParallelismPolicy] = None
@@ -379,6 +385,10 @@ class FlashForge:
             enabled=self.config.enable_memory,
         )
         self._hardware_policy: Optional[ParallelismPolicy] = None
+        self.skill_forge = SkillForge(
+            playbook_path=self.config.playbook_path,
+            enabled=self.config.enable_skill_forge,
+        )
 
     async def resolve_hardware_policy(self) -> ParallelismPolicy:
         """Resolve and cache the active hardware topology and parallelism policy."""
@@ -633,9 +643,14 @@ class FlashForge:
                 problem=prompt,
                 sandbox_timeout_s=self.config.sandbox_timeout_s,
                 external_test_code=external_test_code,
+                skill_forge=self.skill_forge if self.config.enable_skill_forge else None,
+                card_free=self.config.card_free,
+                active_repl_probe=self.config.active_repl_probe,
                 on_event=on_event,
                 **code_kwargs,
             )
+            if self.config.enable_skill_forge and trace.used_bullet_ids:
+                self.skill_forge.playbook.record_outcome(trace.used_bullet_ids, succeeded=bool(trace.verified))
             lesson = None
             if learn and trace.recovered_by_redteam_or_wave2 and trace.graveyard:
                 lesson = await self._distill_lesson(
@@ -644,10 +659,25 @@ class FlashForge:
                     trace.graveyard,
                     f"Winner `{trace.winner_name}` passed checks after Red-Team/Wave-2 repair.",
                 )
+            if learn and self.config.enable_skill_forge and trace.repair_trajectories and trace.verified:
+                try:
+                    best_tr = trace.repair_trajectories[0]
+                    await self.skill_forge.curate_from_trace(
+                        self.client,
+                        domain="code",
+                        problem=prompt,
+                        failed_code=str(best_tr.get("initial_code", "")),
+                        failure_error=str(best_tr.get("feedback", "")),
+                        repaired_code=str(best_tr.get("repaired_code", "")),
+                        source_stage=str(best_tr.get("stage", "tir_repair")),
+                    )
+                except Exception:
+                    pass
             flywheel_recorded = self._maybe_record_flywheel(prompt, trace)
             if flywheel_recorded:
                 emit({"engine": "code", "event": "flywheel_recorded", "domain": "code"})
-            formatted = f"```python\n{trace.winner_code}\n```" if (trace.winner_code or "").strip() else ""
+            fence = getattr(trace, "target_language", None) or "python"
+            formatted = f"```{fence}\n{trace.winner_code}\n```" if (trace.winner_code or "").strip() else ""
             return ForgeResult(
                 mode="code",
                 answer=formatted,
@@ -662,6 +692,28 @@ class FlashForge:
                 hardware_policy=policy,
             )
 
+        if mode == "lean":
+            ltrace: LeanVerifyTrace = await solve_lean(
+                client=self.client,
+                problem=prompt,
+                num_streams=self.config.num_streams,
+                timeout_s=max(20.0, float(self.config.sandbox_timeout_s) * 2.5),
+                on_event=on_event,
+            )
+            wall_s = time.perf_counter() - t0
+            formatted = f"```lean\n{ltrace.winner_code}\n```" if ltrace.winner_code else ""
+            return ForgeResult(
+                mode="lean",
+                answer=formatted,
+                code=ltrace.winner_code,
+                raw_trace=ltrace,
+                wall_s=wall_s,
+                token_stats=self.client.stats_dict(),
+                verified=bool(ltrace.verified),
+                route_decision=decision,
+                hardware_policy=policy,
+            )
+
         if mode == "think":
             ttrace: ThinkForgeTrace = await solve_open_ended(
                 client=self.client,
@@ -672,12 +724,13 @@ class FlashForge:
                 deep=self.config.deep,
             )
             wall_s = time.perf_counter() - t0
+            think_verified = bool(ttrace.quant_verified)
             emit(
                 {
                     "engine": "think",
                     "event": "done",
                     "elapsed_s": round(wall_s, 2),
-                    "verified": bool(ttrace.quant_verified),
+                    "verified": think_verified,
                     "summary": "council synthesis complete",
                 }
             )
@@ -687,6 +740,7 @@ class FlashForge:
                 raw_trace=ttrace,
                 wall_s=wall_s,
                 token_stats=self.client.stats_dict(),
+                verified=think_verified,
                 route_decision=decision,
                 hardware_policy=policy,
             )
@@ -700,10 +754,15 @@ class FlashForge:
             num_wave1_streams=policy.reason_streams,
             sandbox_timeout_s=self.config.sandbox_timeout_s,
             deep=self.config.deep,
+            skill_forge=self.skill_forge if self.config.enable_skill_forge else None,
+            card_free=self.config.card_free,
+            active_repl_probe=self.config.active_repl_probe,
             on_event=on_event,
             answer_room=self.config.reason_answer_room,
             deep_escalate_budget=self.config.reason_deep_escalate_budget,
         )
+        if self.config.enable_skill_forge and rtrace.used_bullet_ids:
+            self.skill_forge.playbook.record_outcome(rtrace.used_bullet_ids, succeeded=bool(rtrace.verified))
         lesson = None
         if learn and rtrace.recovered_from_disagreement and rtrace.graveyard:
             lesson = await self._distill_lesson(
@@ -712,6 +771,21 @@ class FlashForge:
                 rtrace.graveyard,
                 f"Resolved to `{rtrace.final_answer}` via {rtrace.consensus_type}.",
             )
+        if learn and self.config.enable_skill_forge and rtrace.repair_trajectories and rtrace.verified:
+            try:
+                best_tr = rtrace.repair_trajectories[0]
+                await self.skill_forge.curate_from_trace(
+                    self.client,
+                    domain="math",
+                    problem=prompt,
+                    failed_code=str(best_tr.get("initial_code", "")),
+                    failure_error=str(best_tr.get("feedback", "")),
+                    repaired_code=str(best_tr.get("repaired_code", "")),
+                    source_stage=str(best_tr.get("stage", "pal_tir_repair")),
+                    expected_answer=rtrace.final_answer,
+                )
+            except Exception:
+                pass
         flywheel_recorded = self._maybe_record_flywheel(prompt, rtrace)
         if flywheel_recorded:
             emit({"engine": "reason", "event": "flywheel_recorded", "domain": "math"})
@@ -778,7 +852,7 @@ class FlashForge:
                 confidence=1.0,
                 margin=None,
                 deterministic=True,
-                escalated=force_mode in ("code", "reason", "think"),
+                escalated=force_mode in ("code", "reason", "think", "lean"),
                 gate_reason="forced_mode",
             )
         elif precomputed_route is not None:

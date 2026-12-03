@@ -31,7 +31,7 @@ Per-problem token-, call-, and latency-logged ablation across all 30 official AI
 | **`reasonforge_v5`** *(Fast Pair + TIR Self-Repair)* | **`25/30` (`83.3%`)** `[66.4, 92.7]` | **`107.8s`** | **`7.67`** | `15,721` | `2,759` | **`0.0117*`** | **`0.0117*`** | `0.1094` |
 
 - `cortheon_w1` matches `Maj@8` (`19/30`) at **0.49× tokens** (`6,547` vs `13,314`) and **1.74× faster wall time** (`63.4s` vs `110.0s`), while outperforming same-token `Maj@4` (`6,504` tok) by `+10.0` points.
-- **`ReasonForge v5`** ([`results/official_aime2025_reasonforge_v5_glm53.json`](results/official_aime2025_reasonforge_v5_glm53.json)) combines a 2-call Stage-1A fast pair (`pal_exact` + `pal_skeptic`, clearing easy problems in `2.4–12.2s`), zero-anchoring inline **Executable TIR Self-Repair** (fixing syntax/import/range errors in-place without leaking other branches' answers), dynamic sandbox package awareness, bounded-range format gating, and strictly unanchored 50-digit `mpmath`/`numpy` Wave-2/Wave-3 verification: reaching **`25/30 (83.3%)`** at **`107.8s` avg (`1.63×` faster than `v2`'s `175.8s`)**, beating `vanilla_b1` and `Maj@4` by **`+30.0 pts` (`+10/−1`, `p = 0.0117*`)**, beating `cortheon_w1` with **zero regressions (`+6/−0`, `p = 0.0313*`)**, and beating `Maj@8` by **`+20.0 pts` (`+8/−2`)** at faster wall-clock (`107.8s` vs `110.0s`) and fewer calls (`7.67` vs `8.00`).
+- **`ReasonForge v5`** ([`results/official_aime2025_reasonforge_v5_glm53.json`](results/official_aime2025_reasonforge_v5_glm53.json)) combines a 2-call Stage-1A fast pair (`pal_exact` + `pal_skeptic`, clearing easy problems in `2.4–12.2s`), zero-anchoring inline **Executable TIR Self-Repair** (fixing syntax/import/range errors in-place without leaking other branches' answers), dynamic sandbox package awareness, bounded-range format gating, and strictly unanchored 50-digit `mpmath`/`numpy` Wave-2/Wave-3 verification: reaching **`25/30 (83.3%)`** at **`107.8s` avg (`1.63×` faster than `v2`'s `175.8s`)**, beating `vanilla_b1` and `Maj@4` by **`+30.0 pts` (`+10/−1`, `p = 0.0117*`)**, beating `cortheon_w1` with **zero regressions (`+6/−0`, `p = 0.0313*`)**, and beating `Maj@8` by **`+20.0 pts` (`+8/−2`)** at faster wall-clock (`107.8s` vs `110.0s`) and fewer calls (`7.67` vs `8.00`). An independent 30/30 replication with the empty-zero fast-exit sentinel guard reproduced **`25/30 (83.3%)`** identically on all 30/30 problems (`0` problem flips, `115.9s` avg, `8.13` calls).
 
 ### 1b. Live 30/30 `SpecVerify` Ablation on Official `MathArena/aime_2025` (`inkling-2-mini` → `glm-5.3-flash-tfq3`)
 
@@ -44,11 +44,48 @@ First end-to-end live Speculative Execution-Verification run pairing a ~10× sma
 - **Zero-FP mechanical gate:** All `9/9` problems accepted by the smaller drafter (`AIME25_01`, `03`, `04`, `06`, `08`, `16`, `17`, `22`, `26`) matched ground truth with `0` big-model calls/tokens (`100.0%` precision); `21/30` escalated cleanly (`11/21` solved).
 - **Honest speed note:** Because `inkling-2-mini` ran BF16 looped weights at ~10 tok/s (vs `glm-5.3-flash-tfq3`'s ~48 tok/s), wall-clock latency was slower than direct big-model execution (`253.4s` vs `147.9s`), even while big-model calls dropped `26.7%` vs `cortheon_full` (`effort=low`) and `42.9%` vs `Maj@8`. Pairing `SpecVerify` with a quantized 50–100+ tok/s drafter (or a metered cloud verifier) yields both cost and wall-clock reductions.
 
+### 1c. Live Zero-Leakage `Cortheon Evolve` Closed-Loop LoRA Cycle (`Qwen2.5-7B-Instruct-4bit`, Official `MathArena/aime_2025`)
+
+End-to-end weight-evolution proof on Apple Silicon Metal GPU ([`results/official_aime2025_evolve_qwen25_7b.json`](results/official_aime2025_evolve_qwen25_7b.json)) with **0% train/eval overlap**: harvested `38/40` oracle-free `>=2`-PAL verified Python scripts from disjoint Gauntlet-I + Gauntlet-II Math+Logic (`3×` disagreement rescues: `3`, `2×` crash rescues: `17`, `1×` fast distill: `18` → `51` weighted train + `7` valid rows), trained dual-seed `mlx-lm 0.32.2` LoRA adapters (`50` iters, `16` layers, rank `8`, `11.53M` params, `--mask-prompt`, val loss `1.076 → 0.777` seed 42 / `0.707` seed 1337 @ iter 25), merged via `cortheon evolve --merge-adapters` pure-NumPy TIES sign-consensus (`224` tensors, `trim_density=0.7`, `sha256: c4c0f5b4`), direct-fused `336/735` 4-bit tensors, and evaluated deterministically (`temp=0.0`) on held-out 30/30 `MathArena/aime_2025`:
+
+| Held-Out AIME 2025 Arm | Gen-0 Base `k/30` `[95% CI]` | Gen-1 TIES Soup `k/30` `[95% CI]` | Delta | Paired (`+fix / −brk`) | Exact McNemar `p` | `cortheon evolve` Gate Verdict |
+|---|---:|---:|---:|:---:|---:|---|
+| `vanilla_b1` *(zero-shot prose, no sandbox)* | `0/30 (0.0%)` `[0.0, 11.4]` | **`3/30 (10.0%)`** `[3.5, 25.6]` | **`+10.0 pts`** | **`+3 / −0`** | `0.2500` *(directional)* | **`ACCEPTED`** (`net +3 >= +1`) |
+| `pal_b1` *(single-shot Python PAL)* | `2/30 (6.7%)` `[1.9, 21.3]` | `2/30 (6.7%)` `[1.9, 21.3]` | `+0.0 pts` | `+1 / −1` | `1.0000` | **`REJECTED`** (`net +0 < +1`) |
+
+- **Honest interpretation:** Training strictly on `38` execution-verified Python scripts from a disjoint benchmark transferred zero-shot into pure prose AIME reasoning (`0/30 → 3/30`, `+3/−0` on `AIME25_06`, `17`, `19`; directional at `n=30`, `p=0.2500`), while `pal_b1` showed no net lift (`+1/−1`) and was automatically blocked by Cortheon Evolve's non-regression gate—proving both sides of the closed loop live.
+
+### 1d. Live 200-Task Zero-Leakage Pure Self-Play `Cortheon Evolve v2` Dual-Regime Win (`Qwen2.5-7B-Instruct-4bit`, Official `EleutherAI/hendrycks_math` Level 3–5)
+
+Scaled `Cortheon Evolve v2` to **200 strictly disjoint official `train` problems** (`100` `counting_and_probability` + `100` `number_theory`, Level 3–5) evaluated on **50 locked official `test` problems** (`0` ID overlap, `0` text overlap, `dropped_leakage=0`, **zero teacher model**, **zero oracle labels during harvest** — [`results/official_math_evolve2_scale200_qwen25_7b.json`](results/official_math_evolve2_scale200_qwen25_7b.json)). Oracle-free `ReasonForge` harvested `148/200 (74.0%)` mechanically verified `>=2`-PAL tasks (`26` high-leverage `2×` slot-0 rescues + `122` `1×` fast distills) plus `16` verified multi-turn TIR repair trajectories (`188` train / `16` valid rows), trained dual-seed `mlx-lm 0.32.2` LoRA (`seed=42, 1337`, `--mask-prompt`, `8` layers, `5.77M` params), TIES-merged (`112` tensors, `trim_density=0.7`), and direct-fused (`168/735` tensors changed):
+
+| Checkpoint & Training Regime | `pal_b1` *(Single-Shot)* `[95% CI]` | `reasonforge_w1` *(Verified Stack)* `[95% CI]` | Total Eval Wall | Paired vs Gen-0 (`single` / `verified`) | `cortheon evolve` Dual-Regime Gate |
+|---|---:|---:|---:|---|---|
+| **Gen-0 Base** (`Qwen2.5-7B-Instruct-4bit`) | `27/50 (54.0%)` `[40.4, 67.0]` | `33/50 (66.0%)` `[52.2, 77.6]` | `558.1s` | Baseline (`rf` lift `+8/−2`, `p=0.109`) | Baseline |
+| **Gen-1a Over-Trained** (`118` iters, `val 0.084→0.104`, `sha256: 6a3bbe05`) | `25/50 (50.0%)` `[36.6, 63.4]` | `33/50 (66.0%)` `[52.2, 77.6]` | `413.1s` | `+4/−6` (`p=0.754`) / `+3/−3` (`p=1.00`) | **`REJECTED`** (`composite = −43.0`) |
+| **Gen-1b Val Early-Stopped** (`25` iters, `val 0.245→0.084/0.086`, `sha256: 76581a52`) | **`29/50 (58.0%)`** `[44.2, 70.6]` | **`35/50 (70.0%)`** `[56.3, 80.9]` | **`408.0s`** *(`1.37×` faster!)* | **`+4/−2`** (`p=0.688`) / **`+3/−1`** (`p=0.625`) | **`ACCEPTED`** (both regimes `+4.0 pts`) |
+
+- **Statistically Significant Full-Stack Lift (`Gen-0 pal_b1` → `Gen-1b reasonforge_w1`):** Combining weight evolution (`+4.0 pts`) + runtime verification (`+12.0 pts` stacked cleanly on Gen-1b) lifted accuracy from **`27/50 (54.0%)` → `35/50 (70.0%)` (`+16.0 pts`, paired `+10 / −2`, exact McNemar `p = 0.0386*`)** while cutting wall time `27%` (`558.1s → 408.0s`).
+- **Pooled Runtime Consensus Lift (`n=150` across Gen-0 + Gen-1a + Gen-1b):** `81/150 (54.0%) → 101/150 (67.3%)` (**`+26 / −6`, exact McNemar `p = 0.000535***`**).
+- **Honest Scientific Caveat:** Individual weight-only deltas on `n=50` (`+4/−2`, `p=0.688` single-shot; `+3/−1`, `p=0.625` verified) are directional rather than individually `p < 0.05` significant, while the combined weight + runtime stack reaches `p = 0.0386*`; stopping strictly at the `valid.jsonl` loss minimum (`iter=25`) proved decisive vs. over-training past it (`iter=118`, caught & rolled back by the gate).
+
+### 1e. Live `SkillForge` Card-Free JIT Discovery + ACE/GEPA Playbook vs. Static Hand-Authored Cards (`Qwen2.5-7B-Instruct-4bit`)
+
+Direct paired A/B testing whether **100% Card-Free `SkillForge`** (zero static `_skill/cards/*.md`, zero static exemplars — relying purely on live OS-sandboxed JIT API/environment introspection + ACE/GEPA self-curated playbook) can replace hand-maintained static cards ([`results/skillforge_card_free_ablation_qwen25_7b.json`](results/skillforge_card_free_ablation_qwen25_7b.json)):
+
+| Suite (`Qwen2.5-7B-Instruct-4bit`, `macos-seatbelt`) | `static_cards` *(Hand-Written Cards)* `[95% CI]` | **`skillforge_card_free`** *(0 Static Cards)* `[95% CI]` | Delta | Paired (`+fix / −brk`) | Exact McNemar `p` | Avg Calls / Wall (Static → Card-Free) |
+|---|---:|---:|---:|:---:|---:|---:|
+| **Zero-Prior Unfamiliar API (`chronoforge`, `n=16`)** *(Vanilla: `5/16`)* | `5/16 (31.3%)` `[14.2, 55.6]` | **`14/16 (87.5%)`** `[64.0, 96.5]` *(pure JIT: `15/16 = 93.8%`)* | **`+56.3 pts`** | **`+10 / −1`** *(JIT: `+10/−0`)* | **`0.0117*`** *(`0.00195**`)* | `2.00 → 1.88` calls |
+| **Official `EleutherAI/hendrycks_math` L3–5 (`n=30` held-out)** | `16/30 (53.3%)` `[36.1, 69.8]` | **`20/30 (66.7%)`** `[48.8, 80.8]` | **`+13.3 pts`** | `+7 / −3` | `0.3438` *(ns)* | `3.83 → 2.87` calls · **`12.8s → 8.1s` (`1.58×` faster!)** |
+| **Pooled Card-Free vs. Static Cards (`n=46`)** | **`21/46 (45.7%)`** | **`34/46 (73.9%)`** | **`+28.3 pts`** | **`+17 / −4`** | **`0.0072**`** | Fewer calls & faster |
+
+- **Empirical Context-Rot & Pareto-Gate Proof:** On official MATH Level 3–5, dropping static prompt cards + exemplars for lean live sandbox discovery improved accuracy by `+13.3 pts` while cutting calls `25%` (`3.83 → 2.87`) and speeding up wall time `1.58×` (`12.83s → 8.10s`). On unfamiliar `chronoforge` APIs, live un-gated 7B `probation` bullets introduced 1 slip (`CF05`, `15/16 → 14/16`), directly validating `PlaybookStore`'s default `include_probation=False` strict GEPA Pareto-active gate.
+
 ---
 
-## 2. Compute-Matched 4-Arm `CodeForge v7` Ablation on Official `LiveCodeBench v6 Hard` (32/32 Paired ABC Hard, `GLM-5.3-Flash-TFQ3`)
+## 2. Compute-Matched `CodeForge v7` & `v8` Ablation on Official `LiveCodeBench v6 Hard` (32/32 Paired ABC Hard, `GLM-5.3-Flash-TFQ3`)
 
-Every arm ran **oracle-free** on the exact same 32 official AtCoder ABC Hard problems (`abc387_f`–`abc398_d`, ~42 hidden judge tests each) with exact per-problem token, call, and latency logging ([`results/official_lcb_v6_hard_ablation_glm53.json`](results/official_lcb_v6_hard_ablation_glm53.json)):
+Every arm ran **oracle-free** on the exact same 32 official AtCoder ABC Hard problems (`abc387_f`–`abc398_d`, ~42 hidden judge tests each) with exact per-problem token, call, and latency logging ([`results/official_lcb_v6_hard_ablation_glm53.json`](results/official_lcb_v6_hard_ablation_glm53.json), [`results/official_lcb_v6_hard_codeforge_v8_glm53.json`](results/official_lcb_v6_hard_codeforge_v8_glm53.json)):
 
 | Arm | Accuracy `k/32` `[95% Wilson CI]` | Avg Wall | Avg Calls | Avg Total Tok | McNemar `p` vs `vanilla` | McNemar `p` vs `codeforge_v7` |
 |---|---:|---:|---:|---:|---:|---:|
@@ -56,9 +93,26 @@ Every arm ran **oracle-free** on the exact same 32 official AtCoder ABC Hard pro
 | `codeforge_v6` *(prior architecture)* | `16/32` (**50.0%**) `[33.6, 66.4]` | `272.4s` | `17.00` | `41,936` | `0.3438` (`+7/−3`) | **`0.0156*`** (`+7/−0`) |
 | `best4_sample` *(B=4 public-sample)* | `18/32` (**56.2%**) `[39.3, 71.8]` | `112.4s` | `3.81` | `11,398` | `0.1796` (`+10/−4`) | `0.0625` (`+5/−0`) |
 | **`codeforge_v7`** *(sample-first + early-abort + TLE rank)* | **`23/32` (`71.9%`)** `[54.6, 84.4]` | **`165.3s`** | **`6.19`** | **`18,563`** | **`0.0034**`** (`+12/−1`) | — |
+| **`codeforge_v8`** *(+ inline TIR repair + sound brute-force fuzzer)* | **`23/32` (`71.9%`)** `[54.6, 84.4]` | `244.9s` | `8.28` | `25,158` | **`0.00098***`** (**`+11/−0`**) | `1.0000` (`+1/−1`) |
 
-- **`CodeForge v7` strictly dominates both `CodeForge v6` (`+7/−0`, `p=0.0156*`) and compute-matched `best4_sample` (`+5/−0`, `p=0.0625`) with zero regressions**, while cutting LLM calls **`2.75×`** (`17.00 → 6.19`), total tokens **`2.26×`** (`41,936 → 18,563`), and wall time **`1.65×`** (`272.4s → 165.3s`) compared to v6.
+- **`CodeForge v7`** strictly dominates both `CodeForge v6` (`+7/−0`, `p=0.0156*`) and compute-matched `best4_sample` (`+5/−0`, `p=0.0625`) with zero regressions, while cutting LLM calls **`2.75×`** (`17.00 → 6.19`), total tokens **`2.26×`** (`41,936 → 18,563`), and wall time **`1.65×`** (`272.4s → 165.3s`) compared to v6.
+- **`CodeForge v8`** adds inline Wave-1 TIR sample-diff self-repair plus Stage-3.5 sound-oracle brute-force differential fuzzing (gated strictly on 100% pass of verbatim official public samples for 0% false positives), eliminating `v7`'s lone regression (`abc394_f` → AC 43/43) to achieve **ZERO REGRESSIONS vs Vanilla (`+11/−0`, exact McNemar `p = 0.000977***`)** and rescuing hidden-test bugs live via `v8_ce_rewrite` on `abc393_e` and `abc398_d` (AC 43/43 each), at an honest `+2.09` call / `+79.6s` wall tradeoff relative to `v7`.
 - On a separate 20-problem AtCoder ARC Hard slice (`GLM-5.3-Flash-TFQ3`), ultra-hard ARC tasks remained challenging for 3-bit local weights (`0/20 → 2/20` pre-v7).
+
+### 2b. Live Polyglot C++20 `"Tests + Clean"` (`CodeForge v9`) & `Cortheon Evolve v2` Rollback Guard (`Qwen2.5-7B-Instruct-4bit`)
+
+20 locked held-out C++20 systems/algorithms tasks (`EV01..EV20`, 0% overlap with 20 disjoint train tasks `TR01..TR20`) graded on hidden judge tests under strict `clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -fsanitize=address,undefined` ([`results/official_cpp20_codeforge_v9_evolve2_qwen25_7b.json`](results/official_cpp20_codeforge_v9_evolve2_qwen25_7b.json)):
+
+| Model Checkpoint & Arm | Passes Tests `k/20` `[95% CI]` | **Tests + Clean (`0` warns, `0` UB)** `[95% CI]` | Avg Calls | Avg Wall | Paired vs `vanilla_b1` (Tests / Clean) |
+|---|---:|---:|---:|---:|---|
+| Base `vanilla_b1` | `9/20 (45.0%)` `[25.8, 65.8]` | `7/20 (35.0%)` `[18.1, 56.7]` | `1.00` | `3.7s` | Baseline |
+| Base `blind_retry_b2` *(zero compiler feedback)* | `10/20 (50.0%)` `[29.9, 70.1]` | `8/20 (40.0%)` `[21.9, 61.3]` | `2.00` | `7.7s` | `+5.0 pts` / `+5.0 pts` |
+| **Base `codeforge_v9`** *(compiler + warning-clean TIR)* | **`12/20 (60.0%)`** `[38.7, 78.1]` | **`10/20 (50.0%)`** `[29.9, 70.1]` | `3.80` | `16.6s` | **`+15.0 pts`** (`+4/−1`) / **`+15.0 pts`** (`+4/−1`) |
+| Gen-1 Fused `vanilla_b1` *(16-task LoRA)* | `8/20 (40.0%)` `[21.9, 61.3]` | `6/20 (30.0%)` `[14.6, 51.9]` | `1.00` | `3.4s` | Gen-1 gate: **`REJECTED`** (`+1/−2`) |
+| **Gen-1 Fused `codeforge_v9`** | **`12/20 (60.0%)`** `[38.7, 78.1]` | **`9/20 (45.0%)`** `[25.8, 65.8]` | `3.65` | `12.0s` | **`+20.0 pts`** (`+4/−0`) / **`+15.0 pts`** (`+3/−0`) |
+| **Pooled `codeforge_v9` vs `vanilla_b1` (`n=40`)** | **`17/40 → 24/40 (60.0%)`** | **`13/40 → 19/40 (47.5%)`** | `3.73` | `14.3s` | **`+8/−1` (`p=0.0391*`)** / **`+7/−1` (`p=0.0703`)** |
+
+- **Honest Evolve v2 Rollback Proof:** Although dual-seed `mlx-lm` LoRA validation loss plunged `63%` (`0.317 → 0.116`, direct-fused `336/735` tensors, `sha256: 678a4db4`), training on only `16` unique tasks overfit slightly on held-out tasks (`−1` single-shot, `−1` verified). Running `cortheon evolve --gate-arm vanilla_b1 --gate-verified-arm codeforge_v9` caught the silent overfit immediately and **automatically rolled back (`REJECTED`, `composite = −41.25`)**.
 
 ---
 
@@ -125,9 +179,32 @@ Whenever Cortheon's Wave-1 executable Python/SymPy/Z3 scripts reached consensus 
   - `PG3` 100k+ LOC Read-Only Zig/Metal Codebase Audit: Vanilla `FAIL (0 valid cites)` → **Cortheon `PASS (33 disk-verified cites, 0 hallucinations)`**.
   - `PG4` ARM64 NEON 4-Bit Affine GEMV Kernel (`clang -O3` exactness + benchmark): Vanilla `FAIL (never compiled)` → **Cortheon `PASS — 8.52× verified speedup (2.188ms → 0.257ms), max_err = 6.1e-5`**.
 - **Frontier-Killer 16 (`bench/run_ab.py`, 3-Arm Ablation on `Qwen3.8-Flash-Next-TFQ3`):** Vanilla default `6/16 (37.5%)` · Vanilla `tb=1500` `7/16 (43.8%)` → **Cortheon `16/16 (100.0%)`**.
-- **Multi-File `DevForge` (`bench/repo_bench.py`, 6-file `ledgerflow` repo):** `2/2` (`R1` 4 interlocking bugs + `R2` 5-file atomic batch settlement feature).
+- **Multi-File `RepoForge v2` Polyglot Suite (4 Python + 2 C++20 `-Wall -Wextra -Werror` git repos, hidden graders, `6/6` planted controls verified — [`results/repoforge_v2_multifile_qwen36_35b.json`](results/repoforge_v2_multifile_qwen36_35b.json)):**
+  - On `Qwen3.6-35B-A3B-MLX-4bit` (`enable_thinking=False`, OS-sandboxed `macos-seatbelt`, `streams=3`): Vanilla single-shot **`1/6 (16.7%)`** `[3.0, 56.4]` → **`RepoForge v2` `3/6 (50.0%)`** `[18.8, 81.2]` (**`+33.3 pts`, zero regressions `+2/−0`**, directional `p = 0.5000`), flipping `R3_quota_limiter` (`29.9s`, `clean=True`, `aborted=1`) and `R4_dag_scheduler` (`39.4s`, `clean=True`, `aborted=1`, rescuing Vanilla's `SyntaxError`) while preserving `R5_cpp20_ringbuf` (`clean=True`, rescued via Wave-2 TIR under `-Wall -Wextra -Werror`, `3/3` clean winners, `4` early-aborted slots, `6` TIR repairs).
+  - *Honest small-model boundary:* On 4-bit 7B (`Qwen2.5-7B-Instruct-4bit`), both Vanilla and `RepoForge v2` scored `0/6` on these 5–6-file hidden suites (multi-file edit capacity floor, though `RepoForge v2` cleanly patched & passed smoke on `R2`'s 3 files where Vanilla hit a `SyntaxError`).
+- **Multi-File `DevForge` (`bench/repo_bench.py`, 6-file `ledgerflow` repo, `Qwen3.8-Flash-Next-TFQ3`):** `2/2` (`R1` 4 interlocking bugs + `R2` 5-file atomic batch settlement feature).
 - **Live Showdown (`cortheon showdown` on `DeepSeek-V4.1-Flash-1017`):** Vanilla `1/3` → **Cortheon `3/3 (100%)`**.
 - **Wave-1 Early-Abort & Low-Effort PAL Latency Optimization (`GLM-5.3-Flash-TFQ3`):** On a 25-digit exact rational 7-server asymmetric Markov cover-time problem (`2630600114653531854763423 / 183488738276457059168800`), switching PAL slots to `reasoning_effort="low"` (`tb=500`), raising the exact-math sandbox timeout to `20s`, enabling atomic early-abort on `2/4` PAL consensus, and serving `--parallel 8` cut wall time **`7.5×`** (**`271s → 36s`**, `wave1_consensus (2 PAL)`, `queued=0.000s`, cancelling the 4th stream automatically).
+
+---
+
+## 6. Independent Community Benchmarks — Apple M5 Max (40-Core, 128 GB)
+
+Independent end-to-end validation on a single **Apple M5 Max laptop (40-core GPU, 128 GB unified memory, default `iogpu.wired_limit_mb=0`, `524.6 GB/s` sustained Metal R+W)** running unmodified `Cortheon` (`@8b06d65`, macOS Seatbelt sandbox verified via `cortheon doctor`) across **5 official public benchmark runs** (122 paired Vanilla vs. Cortheon problems + 30-problem dual-server `SpecVerify`; see [`#19`](https://github.com/ashhart/Cortheon/issues/19)):
+
+| Benchmark | Model & Serving Stack (M5 Max 128 GB) | Arm | Vanilla `[95% Wilson CI]` | **Cortheon** `[95% Wilson CI]` | Paired (`+fix/−brk`, Exact McNemar `p`) | Avg Wall (V → C) | Avg Calls | Result JSON |
+|---|---|---|---:|---:|---|---:|---:|---|
+| **`MathArena/aime_2025`** *(30/30)* | `Qwen3.8-Flash-Next oQ4e` (4-bit + MTP, `oMLX 0.8.0`, `c=4`) | `ReasonForge v5` | `14/30` (46.7%) `[30.2, 63.9]` | **`30/30` (100.0%)** `[88.7, 100.0]` | **`+16 / −0`** (`p=3.05e-05***`) | `23.2s → 137.1s` | `4.63` | [json](results/m5max_aime2025_qwen38_oq4e_reasonforge_v5.json) |
+| **`MathArena/aime_2025`** *(30/30)* | **SpecVerify:** `Inkling-2-Mini EXL3` (9.4 GiB, `TensorFold`, `c=4`) → `Qwen3.8-Flash-Next oQ4e` (`oMLX 0.8.0`, `c=4`, `--memory-guard aggressive`) | `SpecVerify` | — | **`29/30` (96.7%)** `[83.3, 99.4]` | **`14/30` accepts (`14/14 = 100.0%` prec)** | **`9.13s` accept** / `161.1s` avg | `2.73` D / `4.03` V | [json](results/m5max_aime2025_spec_verify_inkling_exl3_qwen38_oq4e.json) |
+| **`MathArena/aime_2025`** *(30/30)* | `Inkling-2-Mini EXL3` (`2.49 bpw @4817f552` + NVFP4 DFlash2, `TensorFold`, `9.4 GiB`, `c=8`) | `ReasonForge v5` | `9/30` (30.0%) `[16.7, 47.9]` | **`25/30` (83.3%)** `[66.4, 92.7]` | **`+16 / −0`** (`p=3.05e-05***`) | `9.2s → 61.7s` | `8.10` | [json](results/m5max_aime2025_inkling_exl3_reasonforge_v5.json) |
+| **`LiveCodeBench v6 Hard`** *(32/32 AtCoder ABC Hard, oracle-free)* | `Qwen3.8-Flash-Next oQ4e` (`oMLX 0.8.0`, `c=4`) | `CodeForge v8` | `19/32` (59.4%) `[42.3, 74.5]` | **`26/32` (81.25%)** `[64.7, 91.1]` | **`+7 / −0`** (`p=0.0156*`) | `25.4s → 132.1s` | `5.62` | [json](results/m5max_lcb_v6_hard_qwen38_oq4e_codeforge_v8.json) |
+| **`bigcode/bigcodebench-hard v0.1.4`** *(30/30 instruct, oracle-free)* | `Qwen3.8-Flash-Next oQ4e` (`oMLX 0.8.0`, `c=4`) | `CodeForge v8` | `7/30` (23.3%) `[11.8, 40.9]` | **`9/30` (30.0%)** `[16.7, 47.9]` | **`+2 / −0`** (`p=0.5000`, ns) | `39.1s → 97.0s` | `12.47` | [json](results/m5max_bcb_hard_instruct_qwen38_oq4e_codeforge_v8.json) |
+| **Pooled M5 Max Paired Runs (122 problems)** | **4 Paired Suites** *(AIME Flash-Next + AIME Inkling + LCB-32 + BCB-30)* | **ReasonForge v5 / CodeForge v8** | **`49/122` (40.2%)** | **`90/122` (73.8%)** | **`+41 / −0`** (`p=9.09e-13***`) | — | — | — |
+
+- **Zero regressions across all 122 paired problems (`+41 / −0`, exact McNemar `p = 9.09e-13***`):** Every individual benchmark improved monotonically without breaking a single vanilla pass (`+16/−0` AIME Flash-Next, `+16/−0` AIME Inkling EXL3, `+7/−0` LCB v6 Hard, `+2/−0` BCB-Hard fixing `BigCodeBench_147` and `BigCodeBench_777`).
+- **4-bit `Qwen3.8-Flash-Next oQ4e` + `ReasonForge v5` reached `30/30 (100.0%)` on AIME 2025** (`137.1s` avg, `4.63` calls, `17,840` avg tok) and **`26/32 (81.25%)` on the exact 32-problem LiveCodeBench v6 AtCoder ABC Hard set** (`132.1s` avg, `5.62` calls — `+9.4 pts` and `1.85×` faster than 3-bit `GLM-5.3-Flash-TFQ3` v8's `23/32` in `244.9s`).
+- **Quantized Dual-Server `SpecVerify` cut drafter-accept latency `12.05×` (`110.0s → 9.13s`):** Replacing the ~10 tok/s BF16 `inkling-2-mini` drafter with quantized `9.4 GiB` `Inkling-2-Mini EXL3` (`TensorFold`, `c=4`) co-resident alongside `Qwen3.8-Flash-Next oQ4e` (`oMLX 0.8.0`, `c=4`, `--no-cache --memory-guard aggressive`) on one 128 GB laptop raised `SpecVerify` accuracy from `20/30 (66.7%) → 29/30 (96.7%)`, increased drafter acceptance from `30.0% → 46.7%` (`14/14 = 100.0%` precision, `0` false accepts; `15/16` escalations solved, sole miss `AIME25_11`), and cut overall average wall time `1.57×` (`253.4s → 161.1s`, `11.94s` drafter / `149.16s` verifier).
+- **Standalone `9.4 GiB` `Inkling-2-Mini EXL3` (`TensorFold`, `c=8`) jumped `9/30 → 25/30 (83.3%)` in `61.7s` (`0` macOS swapouts):** Matches 320B 3-bit `GLM-5.3-Flash-TFQ3` (`25/30`, `107.8s`) at `1.75×` lower latency in under 10 GiB of unified memory.
 
 ---
 
