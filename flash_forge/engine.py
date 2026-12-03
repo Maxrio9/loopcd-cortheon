@@ -816,6 +816,7 @@ class FlashForge:
                 answer=res.content,
                 wall_s=wall_s,
                 token_stats=self.client.stats_dict(),
+                verified=False,
                 route_decision=decision,
                 hardware_policy=policy,
             )

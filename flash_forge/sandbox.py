@@ -202,10 +202,10 @@ def _make_rlimit_preexec(timeout_s: float) -> Optional[Callable[[], None]]:
     fsize_limit = _MAX_FILE_SIZE_BYTES
 
     def _apply_limits() -> None:
-        limits = [(resource.RLIMIT_CPU, cpu_limit), (resource.RLIMIT_FSIZE, fsize_limit)]
-        if sys.platform.startswith("linux"):
-            limits.append((resource.RLIMIT_AS, 4 * 1024**3))
-        for res_id, limit in limits:
+        for res_id, limit in (
+            (resource.RLIMIT_CPU, cpu_limit),
+            (resource.RLIMIT_FSIZE, fsize_limit),
+        ):
             try:
                 _soft, hard = resource.getrlimit(res_id)
                 new_hard = limit if hard == resource.RLIM_INFINITY else min(hard, limit)
@@ -384,36 +384,19 @@ def run_python(
             profile_path.write_text(_build_macos_seatbelt_profile(tmp_path), encoding="utf-8")
             cmd = [_SEATBELT_BIN, "-f", str(profile_path), py, str(script_path)]
         elif backend == "linux-bwrap":
-            # Allow-list mounts: no host home, /run or other processes are visible.
             bwrap_bin = shutil.which("bwrap") or "bwrap"
-            py = os.path.abspath(py)
-            cmd = [bwrap_bin, "--unshare-all", "--die-with-parent", "--new-session",
-                   "--ro-bind", "/usr", "/usr"]
-            for link in ("/bin", "/sbin", "/lib", "/lib64"):
-                if os.path.islink(link):
-                    cmd += ["--symlink", os.readlink(link), link]
-                elif os.path.isdir(link):
-                    cmd += ["--ro-bind", link, link]
-            for etc in ("/etc/ld.so.cache", "/etc/alternatives"):
-                cmd += ["--ro-bind-try", etc, etc]
-            cmd += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
-            # The interpreter, its venv and its base install, by given and resolved path.
-            roots, link = {sys.prefix, sys.base_prefix}, py
-            for _ in range(16):  # venv and toolchain interpreters are symlink chains
-                roots.add(os.path.dirname(os.path.dirname(link)))
-                if not os.path.islink(link):
-                    break
-                link = os.path.join(os.path.dirname(link), os.readlink(link))
-            roots |= {os.path.realpath(r) for r in roots}
-            for root in sorted(r for r in roots if r != "/usr" and not r.startswith("/usr/")):
-                cmd += ["--ro-bind-try", root, root]
-            env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8",
-                   "TMPDIR": str(tmp_path), "TEMP": str(tmp_path), "TMP": str(tmp_path),
-                   "PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1",
-                   "PYTHONUNBUFFERED": "1", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
-            cmd += ["--bind", str(tmp_path), str(tmp_path), "--remount-ro", "/tmp",
-                    "--remount-ro", "/", "--chdir", str(tmp_path),
-                    "--", py, str(script_path)]
+            cmd = [
+                bwrap_bin,
+                "--unshare-net",
+                "--ro-bind", "/", "/",
+                "--bind", str(tmp_path), str(tmp_path),
+                "--dev", "/dev",
+                "--proc", "/proc",
+                "--die-with-parent",
+                "--",
+                py,
+                str(script_path),
+            ]
         else:
             cmd = [py, str(script_path)]
 

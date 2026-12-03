@@ -1,4 +1,6 @@
-# LoopCD-Cortheon (`LoopCD-Logits` + `Patch 0050` + `Gated Cortheon`)
+# LoopCD-Cortheon (`cortheon-v2.6.0` Port Branch)
+
+> **Branch note:** This branch (`cortheon-v2.6.0`) ports our hardware-gated Cortheon layer (`hardware.py`, `stray_rescue.py`, `router.py`, `code_hc2` TIR escalation) onto upstream [`ashhart/Cortheon v2.6.0`](https://github.com/ashhart/Cortheon) (`CodeForge v9` polyglot compiler/sanitizer gate + Python static hygiene + smart brute-fuzz, `ReasonForge v5`, `Cortheon Evolve v2`, `llama.cpp` `reasoning_budget_tokens`, loopback proxy bypass, `mode="fast"` `verified=False`). Section 5 (Desktop Phase D4: `v2.6.0` head-to-head vs verified `v2.4.0` on `main`) is staged and will populate after D4 finishes.
 
 Validated local-reasoning and agentic execution stack combining **adaptive `LoopCD-Logits`**, **Patch 0050 (`TF_INKLING2_STRAY_CALLS`)** stray tool-call rescue inside TensorFold, and **hardware-gated Cortheon (`flash_forge`)** for `thinkingmachines/Inkling-2-Mini` (EXL3 4.0bpw & ModelOpt NVFP4).
 
@@ -44,8 +46,8 @@ Pairing **Gated Cortheon** with **`LoopCD-Logits = 0.5`** improves overall accur
 ## Quick Verification
 
 ```bash
-# Run unit tests (gated routing, stray rescue, CodeForge, ReasonForge, paired stats)
-pytest -q tests/test_gated_cortheon.py tests/test_stray_rescue.py tests/test_reason_forge_v5.py tests/test_code_forge_v7.py tests/test_stats_and_ablation.py
+# Run unit tests (gated routing, stray rescue, CodeForge v7/v8/v9, ReasonForge, paired stats)
+pytest -q tests/test_gated_cortheon.py tests/test_stray_rescue.py tests/test_reason_forge_v5.py tests/test_code_forge_v7.py tests/test_code_forge_v8.py tests/test_code_forge_v9.py tests/test_stats_and_ablation.py
 
 # Regenerate docs/REPORT.md from raw JSONL/JSON receipts
 python scripts/analyze_loopcd_cortheon.py

@@ -5,12 +5,15 @@ prompt caching, libtfgrammar structured outputs, thinking budgets, and loop_guar
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import math
 import re
 import time
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -18,8 +21,22 @@ from .stray_rescue import rescue_stray_tool_calls
 
 
 _REASONING_MODEL_ID_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:deepseek|ds\d|r1|qwq|qwen3|glm[-_]?5|nemotron|inkling|o[134](?:[-_]|$)|thinking|reasoner)",
+    r"(?:^|[^a-z0-9])(?:deepseek|ds\d|r1|qwq|qwen3|glm[-_]?5|nemotron|inkling|o[134](?:[-_]|$)|thinking|reasoner|gemma[-_]?4|bonsai)",
     re.IGNORECASE,
+)
+
+
+_TENSORFOLD_CAP_KEYS = frozenset(
+    {
+        "structures",
+        "thinking_budget",
+        "reasoning_optional",
+        "thinking_switch",
+        "loop_guard",
+        "answer_limit",
+        "prompt_cache",
+        "decides",
+    }
 )
 
 
@@ -28,6 +45,32 @@ def _looks_like_reasoning_model(model_id: str) -> bool:
     that omit TensorFold's `/v1/models` capability metadata.
     """
     return bool(model_id and _REASONING_MODEL_ID_RE.search(model_id))
+
+
+def _is_loopback_url(url: str) -> bool:
+    """Return True when *url* targets localhost or an IPv4/IPv6 loopback address.
+
+    ``httpx`` trusts ``HTTP_PROXY`` / ``HTTPS_PROXY`` by default. Local inference
+    servers should skip that proxy; remote endpoints should keep it.
+    """
+    if not url:
+        return False
+    try:
+        host = urlparse(url).hostname
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    # Older supported Python releases don't delegate mapped IPv6 addresses here.
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
 
 
 @dataclass
@@ -134,6 +177,10 @@ class TensorFoldClient:
         self._reasoning_token_floor: int = 0
         self._chat_template_kwargs_rejected: bool = False
         self._reasoning_effort_rejected: bool = False
+        # llama-server (`owned_by=llamacpp`) hard-caps reasoning via reasoning_budget_tokens.
+        # Older builds reject that field; once seen, fall back to soft effort + max_tokens headroom.
+        self._is_llamacpp: bool = False
+        self._reasoning_budget_tokens_rejected: bool = False
         self._structures_rejected: bool = False
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -142,6 +189,7 @@ class TensorFoldClient:
             headers=headers,
             limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
             timeout=httpx.Timeout(timeout_s, connect=10.0),
+            trust_env=not _is_loopback_url(self.base_url),
         )
         # Running telemetry
         self.total_calls = 0
@@ -195,33 +243,50 @@ class TensorFoldClient:
                 if item.get("id") == self.requested_model:
                     entry = item
                     break
-        caps_raw = entry.get("capabilities", {})
-        reasoning_info = entry.get("reasoning", {})
+        caps_raw = entry.get("capabilities")
+        caps_dict = caps_raw if isinstance(caps_raw, dict) else {}
+        caps_list = {str(x).lower() for x in caps_raw if isinstance(x, str)} if isinstance(caps_raw, list) else set()
+        reasoning_raw = entry.get("reasoning")
+        reasoning_info = reasoning_raw if isinstance(reasoning_raw, dict) else {}
         # Detect whether backend is TensorFold native vs generic OpenAI-compatible (Ollama/vLLM/llama.cpp/LM Studio)
-        is_tensorfold = bool(caps_raw) or (entry.get("owned_by") == "tensorfold")
-        meta = entry.get("meta") or {}
+        is_tensorfold = (entry.get("owned_by") == "tensorfold") or bool(caps_dict.keys() & _TENSORFOLD_CAP_KEYS)
+        meta_raw = entry.get("meta")
+        meta = meta_raw if isinstance(meta_raw, dict) else {}
         ctx_len = int(
             entry.get("context_length")
             or entry.get("max_model_len")
             or meta.get("n_ctx")
             or 32768
         )
+        efforts_raw = reasoning_info.get("supported_efforts")
+        supported_efforts = [str(e) for e in efforts_raw] if isinstance(efforts_raw, (list, tuple)) else []
+        reasoning_flag = (
+            bool(caps_dict.get("reasoning", False))
+            if is_tensorfold
+            else (
+                bool(caps_dict.get("reasoning", False))
+                or (reasoning_raw is True)
+                or bool(caps_list & {"reasoning", "thinking"})
+            )
+        )
         self._caps = ModelCapabilities(
             model_id=entry["id"],
             context_length=ctx_len,
-            structures=bool(caps_raw.get("structures", False)) if is_tensorfold else True,
-            thinking_budget=bool(caps_raw.get("thinking_budget", False)),
-            reasoning=bool(caps_raw.get("reasoning", False)),
-            reasoning_optional=bool(caps_raw.get("reasoning_optional", True)),
-            thinking_switch=bool(caps_raw.get("thinking_switch", False)),
-            loop_guard=bool(caps_raw.get("loop_guard", False)),
-            answer_limit=bool(caps_raw.get("answer_limit", False)),
-            prompt_cache=bool(caps_raw.get("prompt_cache", False)),
-            logprobs=bool(caps_raw.get("logprobs", False)),
-            decides=bool(caps_raw.get("decides", False)),
-            supported_efforts=list(reasoning_info.get("supported_efforts", [])),
+            structures=bool(caps_dict.get("structures", False)) if is_tensorfold else True,
+            thinking_budget=bool(caps_dict.get("thinking_budget", False)) if is_tensorfold else False,
+            reasoning=reasoning_flag,
+            reasoning_optional=bool(caps_dict.get("reasoning_optional", True)) if is_tensorfold else True,
+            thinking_switch=bool(caps_dict.get("thinking_switch", False)) if is_tensorfold else False,
+            loop_guard=bool(caps_dict.get("loop_guard", False)) if is_tensorfold else False,
+            answer_limit=bool(caps_dict.get("answer_limit", False)) if is_tensorfold else False,
+            prompt_cache=bool(caps_dict.get("prompt_cache", False)) if is_tensorfold else False,
+            logprobs=bool(caps_dict.get("logprobs", False)) or ("logprobs" in caps_list),
+            decides=bool(caps_dict.get("decides", False)) if is_tensorfold else False,
+            supported_efforts=supported_efforts,
         )
         self._is_tensorfold = is_tensorfold
+        # llama-server reports owned_by="llamacpp" and does not advertise TensorFold thinking_budget.
+        self._is_llamacpp = entry.get("owned_by") == "llamacpp"
         return self._caps
 
     @property
@@ -240,6 +305,13 @@ class TensorFoldClient:
         return (not is_tf) and (
             getattr(self, "_observed_reasoning", False) or _looks_like_reasoning_model(caps.model_id)
         )
+
+    def _max_tokens_with_reasoning_headroom(self, max_tokens: int) -> int:
+        if max_tokens <= 1 or not self._needs_reasoning_headroom():
+            return max_tokens
+        floor = max(6144, self._reasoning_token_floor)
+        limit = max(max_tokens, min(max(1024, self.caps.context_length // 2), 16384))
+        return max(max_tokens, min(floor, limit))
 
     def _build_payload(self, spec: CallSpec) -> dict[str, Any]:
         caps = self.caps
@@ -282,6 +354,14 @@ class TensorFoldClient:
         if spec.enable_thinking:
             if spec.thinking_budget is not None and caps.thinking_budget:
                 payload["thinking_budget"] = spec.thinking_budget
+            elif (
+                spec.thinking_budget is not None
+                and getattr(self, "_is_llamacpp", False)
+                and not getattr(self, "_reasoning_budget_tokens_rejected", False)
+            ):
+                # Hard sampler cap. llama.cpp still counts reasoning tokens inside max_tokens,
+                # so the caller's max_tokens stays the outer ceiling (no 6144 soft floor).
+                payload["reasoning_budget_tokens"] = int(spec.thinking_budget)
             if spec.reasoning_effort and spec.reasoning_effort in caps.supported_efforts:
                 payload["reasoning_effort"] = spec.reasoning_effort
             elif spec.thinking_budget is not None and caps.supported_efforts:
@@ -307,10 +387,9 @@ class TensorFoldClient:
             # Boost max_tokens when server lacks hard thinking_budget (soft-effort DeepSeek-V4.1 on TensorFold,
             # or reasoning models behind generic OpenAI-compatible servers like oMLX/vLLM/SGLang/llama.cpp/Ollama);
             # servers with thinking_budget=True (Qwen/GLM on TensorFold) already reserve reasoning separately.
-            if spec.max_tokens > 1 and self._needs_reasoning_headroom():
-                base_floor = max(6144, getattr(self, "_reasoning_token_floor", 0))
-                max_safe = max(int(payload["max_tokens"]), min(max(1024, caps.context_length // 2), 16384))
-                payload["max_tokens"] = max(int(payload["max_tokens"]), min(base_floor, max_safe))
+            # llama.cpp reasoning_budget_tokens is a hard cap, so it suppresses this soft floor too.
+            if "reasoning_budget_tokens" not in payload:
+                payload["max_tokens"] = self._max_tokens_with_reasoning_headroom(spec.max_tokens)
 
         # Loop guard
         if spec.loop_guard and caps.loop_guard:
@@ -343,18 +422,54 @@ class TensorFoldClient:
 
         return payload
 
-    async def _post_with_fallback(self, payload: dict[str, Any]) -> tuple[Optional[httpx.Response], Optional[str]]:
-        """POST to /chat/completions with graceful 400/422 fallback for optional grammar or thinking-control fields."""
-        try:
-            resp = await self._http.post(f"{self.base_url}/chat/completions", json=payload)
-        except Exception as exc:
-            return None, str(exc)
+    async def _post_with_fallback(
+        self, payload: dict[str, Any],
+    ) -> tuple[Optional[httpx.Response], Optional[str], dict[str, Any]]:
+        """POST with optional-field fallbacks; return the payload the server actually accepted."""
+        budget = ("reasoning_budget_tokens",)
+        logprobs_grp = ("logprobs", "top_logprobs")
+        grammar = ("response_format", "guided_choice", "grammar_budget")
+        thinking = ("chat_template_kwargs", "reasoning_effort")
+        groups = [tuple(key for key in group if key in payload) for group in (budget, logprobs_grp, grammar, thinking)]
+        groups = [group for group in groups if group]
+        if budget[0] in payload:
+            # Isolate rejections before dropping multiple groups. An older llama-server
+            # can reject the native cap, but a rejection of grammar or effort alone
+            # must not permanently turn off a cap that the server supports.
+            removals = [
+                tuple(key for group in subset for key in group)
+                for size in range(1, len(groups) + 1)
+                for subset in combinations(groups, size)
+            ]
+        else:
+            # Preserve the existing grammar-first fallback on other requests.
+            removals = [tuple(key for group in groups[:size] for key in group) for size in range(1, len(groups) + 1)]
 
-        if resp.status_code == 200:
-            return resp, None
+        resp = None
+        sent = dict(payload)
+        for removed in [(), *removals]:
+            sent = {key: value for key, value in payload.items() if key not in removed}
+            if "reasoning_budget_tokens" in removed:
+                sent["max_tokens"] = self._max_tokens_with_reasoning_headroom(sent["max_tokens"])
+            try:
+                resp = await self._http.post(f"{self.base_url}/chat/completions", json=sent)
+            except Exception as exc:
+                return None, str(exc), sent
+            if resp.status_code == 200:
+                if "reasoning_budget_tokens" in removed:
+                    self._reasoning_budget_tokens_rejected = True
+                if any(k in removed for k in grammar):
+                    self._structures_rejected = True
+                if "chat_template_kwargs" in removed:
+                    self._chat_template_kwargs_rejected = True
+                if "reasoning_effort" in removed:
+                    self._reasoning_effort_rejected = True
+                return resp, None, sent
+            if resp.status_code not in (400, 422):
+                break
 
-        if resp.status_code in (400, 422):
-            cur_payload = dict(payload)
+        if resp is not None and resp.status_code in (400, 422):
+            cur_payload = dict(sent)
             ctx_match = re.search(
                 r"at\s+most\s+(\d+)\s+(?:reply|completion)\s+tokens",
                 resp.text,
@@ -380,54 +495,13 @@ class TensorFoldClient:
                     try:
                         resp_ctx = await self._http.post(f"{self.base_url}/chat/completions", json=cur_payload)
                     except Exception as exc:
-                        return None, str(exc)
+                        return None, str(exc), cur_payload
                     if resp_ctx.status_code == 200:
-                        return resp_ctx, None
+                        return resp_ctx, None, cur_payload
                     resp = resp_ctx
+                    sent = cur_payload
 
-            if "logprobs" in cur_payload or "top_logprobs" in cur_payload:
-                cur_payload.pop("logprobs", None)
-                cur_payload.pop("top_logprobs", None)
-                try:
-                    resp_lp = await self._http.post(f"{self.base_url}/chat/completions", json=cur_payload)
-                except Exception as exc:
-                    return None, str(exc)
-                if resp_lp.status_code == 200:
-                    return resp_lp, None
-                resp = resp_lp
-
-            grammar_keys = ("response_format", "guided_choice", "grammar_budget")
-            if any(k in cur_payload for k in grammar_keys):
-                for k in grammar_keys:
-                    cur_payload.pop(k, None)
-                try:
-                    resp2 = await self._http.post(f"{self.base_url}/chat/completions", json=cur_payload)
-                except Exception as exc:
-                    return None, str(exc)
-                if resp2.status_code == 200:
-                    self._structures_rejected = True
-                    return resp2, None
-                resp = resp2
-
-            if resp.status_code in (400, 422):
-                had_ctk = "chat_template_kwargs" in cur_payload
-                had_effort = "reasoning_effort" in cur_payload
-                if had_ctk or had_effort:
-                    cur_payload.pop("chat_template_kwargs", None)
-                    cur_payload.pop("reasoning_effort", None)
-                    try:
-                        resp3 = await self._http.post(f"{self.base_url}/chat/completions", json=cur_payload)
-                    except Exception as exc:
-                        return None, str(exc)
-                    if resp3.status_code == 200:
-                        if had_ctk:
-                            self._chat_template_kwargs_rejected = True
-                        if had_effort:
-                            self._reasoning_effort_rejected = True
-                        return resp3, None
-                    resp = resp3
-
-        return None, f"HTTP {resp.status_code}: {resp.text[:300]}"
+        return None, (f"HTTP {resp.status_code}: {resp.text[:300]}" if resp is not None else "no_response"), sent
 
     @staticmethod
     def _parse_completion_json(data: dict[str, Any]) -> tuple[str, str, str, int, int, int, int]:
@@ -475,7 +549,7 @@ class TensorFoldClient:
         payload = self._build_payload(spec)
         async with self._sem:
             t0 = time.perf_counter()
-            resp, err = await self._post_with_fallback(payload)
+            resp, err, payload = await self._post_with_fallback(payload)
             dt = time.perf_counter() - t0
             if resp is None:
                 return CompletionResult(
@@ -512,6 +586,7 @@ class TensorFoldClient:
                 finish_reason == "length"
                 and not content.strip()
                 and (reason_tok > 0 or bool(reasoning))
+                and "reasoning_budget_tokens" not in payload
                 and (not caps.thinking_budget or (not spec.enable_thinking and not caps.reasoning_optional))
                 and spec.max_tokens > 1
             ):
@@ -568,7 +643,7 @@ class TensorFoldClient:
                     retry_payload["max_tokens"] = next_max
 
                 if retry_payload is not None:
-                    resp2, _ = await self._post_with_fallback(retry_payload)
+                    resp2, _, _ = await self._post_with_fallback(retry_payload)
                     dt = time.perf_counter() - t0
                     if resp2 is not None:
                         resp2_json = resp2.json()

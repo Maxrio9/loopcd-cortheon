@@ -27,6 +27,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from .client import _is_loopback_url
 from .cockpit import CockpitBus, create_cockpit_router
 from .code_forge import CodeForgeTrace
 from .engine import FlashForge, ForgeConfig
@@ -168,7 +169,7 @@ def format_proxy_startup_banner(
     upstream_line = f"{upstream_url} (model={upstream_model})" if upstream_model else upstream_url
     lines = [
         bar,
-        "  Cortheon Universal Proxy v2.4.0",
+        "  Cortheon Universal Proxy v2.6.0",
         f"  Upstream    : {upstream_line}",
     ]
     if referee_url:
@@ -189,6 +190,18 @@ def format_proxy_startup_banner(
     return "\n".join(lines)
 
 
+def _passthrough_async_client(upstream_url: str) -> httpx.AsyncClient:
+    """Upstream passthrough client for streaming and non-streaming requests.
+
+    Loopback upstreams set ``trust_env=False`` so ``HTTP(S)_PROXY`` cannot
+    intercept local servers. Remote upstreams keep the environment proxy.
+    """
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(600.0, connect=10.0),
+        trust_env=not _is_loopback_url(upstream_url),
+    )
+
+
 def create_app(
     upstream_url: str = "http://127.0.0.1:8080/v1",
     referee_url: Optional[str] = None,
@@ -205,7 +218,7 @@ def create_app(
 ) -> FastAPI:
     forge_default: Optional[FlashForge] = None
     forge_deep: Optional[FlashForge] = None
-    cockpit_bus = CockpitBus(version="2.4.0")
+    cockpit_bus = CockpitBus(version="2.6.0")
 
     def _record_solve_to_cockpit(run_id: str, result: Any) -> None:
         try:
@@ -303,7 +316,7 @@ def create_app(
             forge_default = None
             forge_deep = None
 
-    app = FastAPI(title="Cortheon Universal Proxy", version="2.4.0", lifespan=lifespan)
+    app = FastAPI(title="Cortheon Universal Proxy", version="2.6.0", lifespan=lifespan)
     app.state.cockpit_bus = cockpit_bus
     app.include_router(create_cockpit_router(cockpit_bus, flywheel_path=flywheel_path))
 
@@ -314,7 +327,7 @@ def create_app(
         hp = getattr(default_engine, "_hardware_policy", None)
         return {
             "status": "ok",
-            "version": "2.4.0",
+            "version": "2.6.0",
             "upstream": upstream_url,
             "upstream_model": caps.model_id,
             "referee_url": referee_url,
@@ -381,7 +394,7 @@ def create_app(
             fwd["model"] = caps.model_id
         upstream_endpoint = f"{upstream_url.rstrip('/')}/chat/completions"
         if not bool(fwd.get("stream", False)):
-            async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0)) as client:
+            async with _passthrough_async_client(upstream_url) as client:
                 r = await client.post(upstream_endpoint, json=fwd)
                 return Response(
                     content=r.content,
@@ -390,7 +403,7 @@ def create_app(
                 )
 
         async def _stream_upstream() -> AsyncIterator[bytes]:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0)) as client:
+            async with _passthrough_async_client(upstream_url) as client:
                 async with client.stream("POST", upstream_endpoint, json=fwd) as r:
                     async for chunk in r.aiter_bytes():
                         if chunk:
