@@ -342,8 +342,12 @@ def run_python(
     extra_files: Optional[dict[str, str]] = None,
     python_bin: Optional[str] = None,
     unsafe_no_sandbox: bool = False,
+    ro_paths: Optional[list[str]] = None,
 ) -> ExecResult:
     """Execute Python code in an isolated temp directory with OS-level containment.
+
+    ``ro_paths`` names extra directories (a workspace or worktree under test) that the code may read but not
+    write; the Linux bwrap backend mounts only these, never the user's home or the whole root.
 
     By default, wraps execution with the strongest available OS sandbox reported by
     :func:`sandbox_backend` (macOS Seatbelt ``sandbox-exec``, Linux ``bwrap``, or
@@ -407,9 +411,18 @@ def run_python(
             roots |= {os.path.realpath(r) for r in roots}
             for root in sorted(r for r in roots if r != "/usr" and not r.startswith("/usr/")):
                 cmd += ["--ro-bind-try", root, root]
+            # Caller-named read-only directories (workspace under test), never "/" or the home directory itself.
+            home = os.path.realpath(os.path.expanduser("~"))
+            readable = []
+            for extra in ro_paths or []:
+                real = os.path.realpath(extra)
+                if os.path.isdir(real) and real not in ("/", home) and real not in readable:
+                    readable.append(real)
+            for real in readable:
+                cmd += ["--ro-bind", real, real]
             env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8",
                    "TMPDIR": str(tmp_path), "TEMP": str(tmp_path), "TMP": str(tmp_path),
-                   "PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1",
+                   "PYTHONPATH": os.pathsep.join([str(tmp_path), *readable]), "PYTHONDONTWRITEBYTECODE": "1",
                    "PYTHONUNBUFFERED": "1", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
             cmd += ["--bind", str(tmp_path), str(tmp_path), "--remount-ro", "/tmp",
                     "--remount-ro", "/", "--chdir", str(tmp_path),

@@ -1,12 +1,14 @@
 # Getting Started with Cortheon v2
 
+*This repository ([Maxrio9/loopcd-cortheon](https://github.com/Maxrio9/loopcd-cortheon)) builds on [ashhart/Cortheon](https://github.com/ashhart/Cortheon); the commands below install this repository's version.*
+
 Run **execution-verified `B=4` parallel consensus** on top of any local OpenAI-compatible model (**TensorFold**, **Ollama**, **llama.cpp**, **vLLM**, **LM Studio**) and invoke **`/cortheon`** directly inside **OMP (`oh-my-pi`)**, **Pi (`pi-coding-agent`)**, **OpenCode**, **Claude Code**, **Cursor**, or **Codex**.
 
 ## 30-Second Quick Start → Use `/cortheon`
 
 ```sh
 # 1. Clone & install Cortheon
-git clone https://github.com/ashhart/Cortheon.git && cd Cortheon
+git clone https://github.com/Maxrio9/loopcd-cortheon.git && cd loopcd-cortheon
 uv venv .venv && uv pip install --python .venv/bin/python -e .
 
 # 2. Install `/cortheon` across OMP, Pi, OpenCode, Claude Code, Cursor & Codex
@@ -60,8 +62,8 @@ Works with **any** local OpenAI-compatible server:
 
 ```sh
 # Install Cortheon
-git clone https://github.com/ashhart/Cortheon.git
-cd Cortheon
+git clone https://github.com/Maxrio9/loopcd-cortheon.git
+cd loopcd-cortheon
 uv venv .venv && uv pip install --python .venv/bin/python -e .
 
 # 60-second live Vanilla vs Cortheon duel on your local model

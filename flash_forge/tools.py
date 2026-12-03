@@ -399,7 +399,7 @@ class AgentToolbelt:
         if not code or not code.strip():
             return ToolResult(False, "Empty python_probe code")
         wrapped = f"import sys\nsys.path.insert(0, {str(self.root)!r})\n{code}\n"
-        res = run_python(wrapped, timeout_s=min(20.0, float(timeout_s)))
+        res = run_python(wrapped, timeout_s=min(20.0, float(timeout_s)), ro_paths=[str(self.root)])
         out = ((res.stdout or "") + ("\nSTDERR:\n" + res.stderr if res.stderr else "")).strip()
         if res.timed_out:
             return ToolResult(False, f"Probe TIMED OUT after {res.elapsed_s:.1f}s\n{out}")

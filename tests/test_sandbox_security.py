@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -261,3 +262,32 @@ def test_skill_pack_single_source_of_truth_in_package():
     assert not (repo_root / "skill").exists()
     pack = SkillPack()
     assert len(pack.card("pal_exact")) > 40
+
+
+_IS_LINUX_BWRAP = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
+
+
+@pytest.mark.skipif(not _IS_LINUX_BWRAP, reason="Requires Linux bubblewrap (bwrap)")
+def test_linux_ro_paths_are_importable_read_only_and_never_widen_to_home(tmp_path: Path):
+    if sandbox_backend() != "linux-bwrap":
+        pytest.skip("linux-bwrap backend not active")
+    work = tmp_path / "workspace"
+    work.mkdir()
+    (work / "probe_mod.py").write_text("VALUE = 7\n", encoding="utf-8")
+    code = (
+        "import probe_mod\n"
+        "print('import', probe_mod.VALUE)\n"
+        "try:\n"
+        f"    open({str(work / 'written.txt')!r}, 'w').write('x')\n"
+        "    print('write allowed')\n"
+        "except OSError:\n"
+        "    print('write blocked')\n"
+    )
+    res = run_python(code, timeout_s=15, ro_paths=[str(work)])
+    assert res.ok, res.stderr
+    assert "import 7" in res.stdout and "write blocked" in res.stdout
+    assert not (work / "written.txt").exists()
+    # Naming the home directory itself must not expose it.
+    home_probe = "import os\nprint(os.path.isdir(os.path.join(os.path.expanduser('~' + os.environ.get('USER', '')), '.ssh')))"
+    res = run_python(home_probe, timeout_s=15, ro_paths=[os.path.expanduser("~")])
+    assert res.ok and res.stdout.strip() == "False"

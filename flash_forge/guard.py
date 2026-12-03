@@ -1002,7 +1002,7 @@ def _run_python_reproducer_in_sandbox(
         "    _cg_sys.exit(1)\n"
     )
 
-    res = run_python(harness, timeout_s=timeout_s)
+    res = run_python(harness, timeout_s=timeout_s, ro_paths=[wt_str])
     exc_name: Optional[str] = None
     last_in_repro = False
     last_file: Optional[str] = None

@@ -11,3 +11,6 @@ gpu_watch*.jsonl
 .env
 .DS_Store
 *.tmp
+*.egg-info/
+build/
+dist/
