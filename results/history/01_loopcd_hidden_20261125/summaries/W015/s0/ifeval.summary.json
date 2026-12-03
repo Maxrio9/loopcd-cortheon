@@ -1,0 +1,24 @@
+{
+  "n": 200,
+  "correct": 180,
+  "errors": 0,
+  "grading_errors": 0,
+  "empty": 3,
+  "cap_hits": 4,
+  "instruction_strict": {
+    "correct": 294,
+    "n": 318
+  },
+  "prompt_strict": {
+    "correct": 180,
+    "n": 200
+  },
+  "instruction_loose": {
+    "correct": 297,
+    "n": 318
+  },
+  "prompt_loose": {
+    "correct": 183,
+    "n": 200
+  }
+}

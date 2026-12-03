@@ -1,0 +1,26 @@
+
+== hib_seq rows=120 harness_errors=0 transport_err=0
+vanilla_b1     18/30 mean_tok=   4796 out_tok=136739 calls=1.0 mean_s=  28.3 finish_length=0 batch_s=None
+long_b1        26/30 mean_tok=  10658 out_tok=311345 calls=1.0 mean_s=  89.9 finish_length=1 batch_s=None
+maj4_prose     23/30 mean_tok=  16374 out_tok=459090 calls=4.0 mean_s=  47.7 finish_length=0 batch_s=None
+cortheon_full  27/30 mean_tok=  23892 out_tok=577782 calls=5.0 mean_s=  89.8 finish_length=0 batch_s=None
+  cortheon vs vanilla_b1: +9 -0 p=0.0039
+  cortheon vs long_b1: +3 -2 p=1.0000
+  cortheon vs maj4_prose: +4 -0 p=0.1250
+  wave1 stop 19/19; wave2 8/11
+
+== hib_par32 rows=60 harness_errors=0 transport_err=0
+long_b1        26/30 mean_tok=  12652 out_tok=371168 calls=1.0 mean_s= 434.2 finish_length=3 batch_s=955.6
+cortheon_full  26/30 mean_tok=  23121 out_tok=572317 calls=4.6 mean_s= 235.9 finish_length=0 batch_s=1119.6
+  cortheon vs long_b1: +1 -1 p=1.0000
+  wave1 stop 21/21; wave2 5/9
+
+== tf_budget16_merged rows=120 harness_errors=0 transport_err=0
+vanilla_b1     15/30 mean_tok=   2503 out_tok=67955 calls=1.0 mean_s= 171.4 finish_length=0 batch_s=None
+long_b1        19/30 mean_tok=  18059 out_tok=533367 calls=1.0 mean_s=1249.4 finish_length=11 batch_s=2071.3
+maj4_prose     15/30 mean_tok=   9234 out_tok=244886 calls=4.0 mean_s= 157.0 finish_length=0 batch_s=None
+cortheon_full  22/30 mean_tok=  19993 out_tok=421132 calls=6.0 mean_s= 315.7 finish_length=0 batch_s=None
+  cortheon vs vanilla_b1: +9 -2 p=0.0654
+  cortheon vs long_b1: +4 -1 p=0.3750
+  cortheon vs maj4_prose: +9 -2 p=0.0654
+  wave1 stop 15/16; wave2 7/14

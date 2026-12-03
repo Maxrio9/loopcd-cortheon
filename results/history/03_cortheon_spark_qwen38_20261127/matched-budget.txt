@@ -1,0 +1,12 @@
+rows 30 errors 0 zero-call 0
+correct 23 / 30 mean_tok 10458 total 313743 finish_length 0 near_budget(>19.5k out) 8 [{'arm': 'long_budget20k', 'slots': 16, 'problems': 30, 'makespan_s': 1723.9}]
+cortheon total 599804 correct 22
+cortheon fixes 3 ['AIME25_09', 'AIME25_15', 'AIME25_18'] breaks 4 ['AIME25_10', 'AIME25_12', 'AIME25_26', 'AIME25_29'] p 1.0
+finished naturally 21 / 22 | forced close 2 / 8
+AIME25_09 21093 long_b1 | finish=stop | WRONG: got='10' expected='62' | err=
+AIME25_13 21101 long_b1 | finish=stop | WRONG: got='272' expected='204' | err=
+AIME25_14 20933 long_b1 | finish=stop | WRONG: got='62' expected='60' | err=
+AIME25_15 21032 long_b1 | finish=stop | WRONG: got='661' expected='735' | err=
+AIME25_18 9857 long_b1 | finish=stop | WRONG: got='80' expected='82' | err=
+AIME25_28 20868 long_b1 | finish=stop | WRONG: got='250' expected='248' | err=
+AIME25_30 21263 long_b1 | finish=stop | WRONG: got='552' expected='240' | err=

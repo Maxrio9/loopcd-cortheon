@@ -1,0 +1,45 @@
+### math-A vs math-B
+n=60  clusters=60  math-A=0.9500  math-B=0.8667
+delta=-8.33 pp  95% CI=[-16.67, -1.67] pp
+McNemar exact p=0.0625  permutation p=0.0617
+A only  B only  both  neither
+5       0       52    3
+error rows: A=0 B=0
+n needed to confirm the observed delta at 80% power: 95
+SEPARATES; FEW DISCORDANT (<10)
+### math-A vs math-C
+n=60  clusters=60  math-A=0.9500  math-C=0.6500
+delta=-30.00 pp  95% CI=[-41.67, -18.33] pp
+McNemar exact p=0.0000  permutation p=0.0001
+A only  B only  both  neither
+19      1       38    2
+error rows: A=0 B=0
+n needed to confirm the observed delta at 80% power: 30
+SEPARATES
+### math-A vs math-C'
+n=35  clusters=35  math-A=0.9714  math-C'=0.7429
+delta=-22.86 pp  95% CI=[-40.00, -8.57] pp
+McNemar exact p=0.0215  permutation p=0.0233
+A only  B only  both  neither
+9       1       25    0
+error rows: A=0 B=0
+n needed to confirm the observed delta at 80% power: 43
+SEPARATES
+### math-C vs math-C'
+n=35  clusters=35  math-C=0.7714  math-C'=0.7429
+delta=-2.86 pp  95% CI=[-8.57, 0.00] pp
+McNemar exact p=1.0000  permutation p=1.0000
+A only  B only  both  neither
+1       0       26    8
+error rows: A=0 B=0
+n needed to confirm the observed delta at 80% power: 275
+NO DIFFERENCE DETECTED at this n (could detect >= 8.00 pp); FEW DISCORDANT (<10)
+### code-A vs code-C
+n=60  clusters=60  code-A=0.4500  code-C=0.3000
+delta=-15.00 pp  95% CI=[-26.67, -5.00] pp
+McNemar exact p=0.0225  permutation p=0.0216
+A only  B only  both  neither
+11      2       16    31
+error rows: A=0 B=0
+n needed to confirm the observed delta at 80% power: 76
+SEPARATES

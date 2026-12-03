@@ -1,0 +1,117 @@
+{
+  "label": "",
+  "base": "http://127.0.0.1:19384/v1",
+  "model": "inkling-mini",
+  "mode": "sampled",
+  "thinking": "on",
+  "started": "2026-11-25T14:46:31.326166+00:00",
+  "single": [
+    {
+      "workload": "code",
+      "decode_tok_s": 164.2110107752513,
+      "ttft_s": 0.0012164149666205049,
+      "ttfc_s": null
+    },
+    {
+      "workload": "prose",
+      "decode_tok_s": 124.45872352324864,
+      "ttft_s": 0.0011795450118370354,
+      "ttfc_s": 1.444327183009591
+    }
+  ],
+  "prefill": [
+    {
+      "phase": "prefill",
+      "prompt_id": "prefill:2000",
+      "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "warnings": [],
+      "ttft_s": 0.002191747014876455,
+      "ttfc_s": null,
+      "total_s": 0.7730105629889295,
+      "completion_tokens": 16,
+      "prompt_tokens": 1841,
+      "cached_tokens": 0,
+      "decode_tok_s": 19.465782543519456,
+      "finish_reason": "length",
+      "reasoning_chars": 73,
+      "content_chars": 0,
+      "tokens_approx": false,
+      "text": "",
+      "length": 2000,
+      "prefill_tok_s": 839969.2060736188
+    },
+    {
+      "phase": "prefill_cached",
+      "prompt_id": "prefill:2000",
+      "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "warnings": [],
+      "ttft_s": 0.001132094010245055,
+      "ttfc_s": null,
+      "total_s": 0.774622612982057,
+      "completion_tokens": 16,
+      "prompt_tokens": 1841,
+      "cached_tokens": 0,
+      "decode_tok_s": 19.396525798810902,
+      "finish_reason": "length",
+      "reasoning_chars": 73,
+      "content_chars": 0,
+      "tokens_approx": false,
+      "text": "",
+      "length": 2000
+    }
+  ],
+  "sweep": [
+    {
+      "phase": "level",
+      "concurrency": 1,
+      "requests": 4,
+      "agg_tok_s": 142.9597288674369,
+      "per_stream_tok_s": 145.98326291840323,
+      "ttft_p50_s": 0.0012576844892464578,
+      "ttft_p95_s": 0.0013431603758363054,
+      "errors": 0,
+      "truncated": 4
+    },
+    {
+      "phase": "level",
+      "concurrency": 2,
+      "requests": 4,
+      "agg_tok_s": 173.2747827853604,
+      "per_stream_tok_s": 88.69349009009736,
+      "ttft_p50_s": 0.0013522609660867602,
+      "ttft_p95_s": 0.0016354154126020147,
+      "errors": 0,
+      "truncated": 4
+    },
+    {
+      "phase": "level",
+      "concurrency": 4,
+      "requests": 8,
+      "agg_tok_s": 192.58231067548246,
+      "per_stream_tok_s": 49.06494628319907,
+      "ttft_p50_s": 0.0020364844822324812,
+      "ttft_p95_s": 0.0026955347653711214,
+      "errors": 0,
+      "truncated": 8
+    },
+    {
+      "phase": "level",
+      "concurrency": 8,
+      "requests": 16,
+      "agg_tok_s": 225.48846454313633,
+      "per_stream_tok_s": 28.310397717328325,
+      "ttft_p50_s": 0.0019388284999877214,
+      "ttft_p95_s": 0.0032463022362207994,
+      "errors": 0,
+      "truncated": 16
+    }
+  ],
+  "recommended_concurrency": 8,
+  "saturation_concurrency": 8,
+  "best_agg_tok_s": 225.48846454313633,
+  "errors": 0,
+  "truncated": 37,
+  "warnings": [
+    "decode varies > 30% between workloads; report per workload, never one number"
+  ]
+}

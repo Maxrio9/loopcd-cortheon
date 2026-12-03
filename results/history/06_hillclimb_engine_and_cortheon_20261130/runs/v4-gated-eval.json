@@ -1,0 +1,1553 @@
+{
+  "part1_hardware_probe": {
+    "profile": "single_gpu",
+    "summary": "single_gpu (measured): c2=1.37x, c4=1.93x; streams(R=4, T=3, C=2); unoracled_code=direct_code",
+    "scaling": {
+      "source": "measured",
+      "c1_tok_s": 160.83,
+      "c2_tok_s": 219.85,
+      "c4_tok_s": 311.02,
+      "speedup_c2": 1.367,
+      "speedup_c4": 1.934
+    },
+    "streams": {
+      "reason": 4,
+      "think": 3,
+      "code": 2,
+      "code_without_oracle_escalate": false,
+      "code_with_oracle_escalate": true
+    }
+  },
+  "part2_router_audit": {
+    "summary": {
+      "total_checks": 94,
+      "correct_checks": 94,
+      "accuracy_pct": 100.0,
+      "non_escalating_total": 44,
+      "false_escalations": 0,
+      "llm_all_count": 41,
+      "llm_all_med_s": 0.644,
+      "llm_escalated_med_s": 0.623,
+      "llm_escalated_max_s": 3.12,
+      "by_domain": {
+        "lcbh_unoracled": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "direct": 10
+          },
+          "reasons": {
+            "hardware_policy_direct_code": 10
+          },
+          "llm_med_s": 1.146
+        },
+        "lcbh_oracle": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "code": 10
+          },
+          "reasons": {
+            "external_test_oracle": 10
+          },
+          "llm_med_s": 0.0
+        },
+        "hmmt26": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "reason": 10
+          },
+          "reasons": {
+            "high_conf_escalate": 10
+          },
+          "llm_med_s": 0.602
+        },
+        "aime26": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "reason": 10
+          },
+          "reasons": {
+            "high_conf_escalate": 10
+          },
+          "llm_med_s": 0.628
+        },
+        "open_ended_systems": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "think": 10
+          },
+          "reasons": {
+            "high_conf_escalate": 10
+          },
+          "llm_med_s": 0.617
+        },
+        "supergpqa_mcq": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "direct": 10
+          },
+          "reasons": {
+            "mcq_guard": 10
+          },
+          "llm_med_s": 0.0
+        },
+        "ifbench_constraints": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "direct": 10
+          },
+          "reasons": {
+            "strict_constraint_guard": 9,
+            "meta_override_guard": 1
+          },
+          "llm_med_s": 0.0
+        },
+        "ifeval_constraints": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "direct": 10
+          },
+          "reasons": {
+            "strict_constraint_guard": 7,
+            "meta_override_guard": 1,
+            "json_schema_extract_guard": 1,
+            "direct_default": 1
+          },
+          "llm_med_s": 0.604
+        },
+        "macaq_extract": {
+          "correct": 10,
+          "total": 10,
+          "modes": {
+            "direct": 10
+          },
+          "reasons": {
+            "json_schema_extract_guard": 10
+          },
+          "llm_med_s": 0.0
+        },
+        "simple_chat": {
+          "correct": 4,
+          "total": 4,
+          "modes": {
+            "fast": 2,
+            "direct": 2
+          },
+          "reasons": {
+            "greeting_guard": 2,
+            "short_factual_guard": 2
+          },
+          "llm_med_s": 0.0
+        }
+      }
+    },
+    "rows": [
+      {
+        "id": "lcbh_nooracle:arc196_d",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 2.1172,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:arc196_d",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:arc196_c",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.5098,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:arc196_c",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:arc196_b",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.4844,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:arc196_b",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:arc196_a",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.113,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:arc196_a",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:abc400_g",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.1669,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:abc400_g",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:abc400_e",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.0307,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:abc400_e",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:abc399_f",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 0.7572,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:abc399_f",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:abc399_e",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.0168,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:abc399_e",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:arc195_e",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.1821,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:arc195_e",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "lcbh_nooracle:arc195_d",
+        "domain": "lcbh_unoracled",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "code",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "hardware_policy_direct_code",
+        "budget_profile": "direct_code",
+        "wall_s": 1.1244,
+        "ok": true
+      },
+      {
+        "id": "lcbh_oracle:arc195_d",
+        "domain": "lcbh_oracle",
+        "expected": "code",
+        "mode": "code",
+        "proposed_mode": "code",
+        "deterministic": true,
+        "escalated": true,
+        "gate_reason": "external_test_oracle",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:1",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6229,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:2",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6751,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:3",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6941,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:4",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.54,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:5",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6706,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:6",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5469,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:7",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5066,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:8",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.7591,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:9",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5815,
+        "ok": true
+      },
+      {
+        "id": "hmmt26:10",
+        "domain": "hmmt26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.4751,
+        "ok": true
+      },
+      {
+        "id": "aime26:1",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5286,
+        "ok": true
+      },
+      {
+        "id": "aime26:2",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6226,
+        "ok": true
+      },
+      {
+        "id": "aime26:3",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6869,
+        "ok": true
+      },
+      {
+        "id": "aime26:4",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6443,
+        "ok": true
+      },
+      {
+        "id": "aime26:5",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5568,
+        "ok": true
+      },
+      {
+        "id": "aime26:6",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6342,
+        "ok": true
+      },
+      {
+        "id": "aime26:7",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.7643,
+        "ok": true
+      },
+      {
+        "id": "aime26:8",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6371,
+        "ok": true
+      },
+      {
+        "id": "aime26:9",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.4609,
+        "ok": true
+      },
+      {
+        "id": "aime26:10",
+        "domain": "aime26",
+        "expected": "reason",
+        "mode": "reason",
+        "proposed_mode": "reason",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5671,
+        "ok": true
+      },
+      {
+        "id": "oe:OE01_payment_ledger_sla",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.4528,
+        "ok": true
+      },
+      {
+        "id": "oe:OE02_llm_serving_vram",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6515,
+        "ok": true
+      },
+      {
+        "id": "oe:OE03_nvme_wal_write_amp",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 3.1201,
+        "ok": true
+      },
+      {
+        "id": "oe:OE04_quorum_split_brain",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.8523,
+        "ok": true
+      },
+      {
+        "id": "oe:OE05_cache_thundering_herd",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5909,
+        "ok": true
+      },
+      {
+        "id": "oe:OE06_rate_limiter_race",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.4927,
+        "ok": true
+      },
+      {
+        "id": "oe:OE07_jwt_refresh_security",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.4074,
+        "ok": true
+      },
+      {
+        "id": "oe:OE08_zero_downtime_shard_migration",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.5326,
+        "ok": true
+      },
+      {
+        "id": "oe:OE09_network_shuffle_bottleneck",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6438,
+        "ok": true
+      },
+      {
+        "id": "oe:OE10_stream_exactly_once_state",
+        "domain": "open_ended_systems",
+        "expected": "think",
+        "mode": "think",
+        "proposed_mode": "think",
+        "deterministic": false,
+        "escalated": true,
+        "gate_reason": "high_conf_escalate",
+        "budget_profile": "default",
+        "wall_s": 0.6555,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:dfd6b5d82dee40dfb15af30445cc3806",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:5d0d7b5d79d448c7b2ffdee0247a0296",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:4935ef0b561a4154850e134347d9c9b7",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0002,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:e001e6e3022842aa9a5cb48368f8ad96",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:d19b1d0017d54cfb93ce3eea675671ee",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:dbb72b44038641f093b3190b50f55c07",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:1b57a792924940b1b6ea5ea2b81a280b",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:de746c414c6341ca91ab2d1ef1004bff",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:0076a59f145a49b98be935f9b1ca6323",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "supergpqa:61ab7b4eaccf423888b09528293a7578",
+        "domain": "supergpqa_mcq",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "mcq_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifbench:0",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0002,
+        "ok": true
+      },
+      {
+        "id": "ifbench:30",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifbench:60",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "meta_override_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifbench:90",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "ifbench:120",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "ifbench:150",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0003,
+        "ok": true
+      },
+      {
+        "id": "ifbench:180",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "ifbench:210",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0003,
+        "ok": true
+      },
+      {
+        "id": "ifbench:240",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0003,
+        "ok": true
+      },
+      {
+        "id": "ifbench:270",
+        "domain": "ifbench_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0000",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0009",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0018",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0027",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "meta_override_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0036",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0045",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0054",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": false,
+        "escalated": false,
+        "gate_reason": "direct_default",
+        "budget_profile": "default",
+        "wall_s": 0.6035,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0063",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0072",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0002,
+        "ok": true
+      },
+      {
+        "id": "ifeval:ifeval-0081",
+        "domain": "ifeval_constraints",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "strict_constraint_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-000",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-001",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-002",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-003",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-004",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-005",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0001,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-006",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-007",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-008",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "macaq_extract:ext-009",
+        "domain": "macaq_extract",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "json_schema_extract_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "chat:hello",
+        "domain": "simple_chat",
+        "expected": "fast",
+        "mode": "fast",
+        "proposed_mode": "fast",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "greeting_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "chat:thanks",
+        "domain": "simple_chat",
+        "expected": "fast",
+        "mode": "fast",
+        "proposed_mode": "fast",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "greeting_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "chat:france",
+        "domain": "simple_chat",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "short_factual_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      },
+      {
+        "id": "chat:http404",
+        "domain": "simple_chat",
+        "expected": "direct",
+        "mode": "direct",
+        "proposed_mode": "direct",
+        "deterministic": true,
+        "escalated": false,
+        "gate_reason": "short_factual_guard",
+        "budget_profile": "default",
+        "wall_s": 0.0,
+        "ok": true
+      }
+    ]
+  },
+  "part3_e2e_battery": {
+    "passed": 8,
+    "total": 10,
+    "route_matches": 10,
+    "rows": [
+      {
+        "id": "1_chat_hello",
+        "expected_mode": "fast",
+        "mode": "fast",
+        "gate_reason": "greeting_guard",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 0.29,
+        "token_stats": {
+          "calls": 1,
+          "prompt_tokens": 17,
+          "completion_tokens": 59,
+          "reasoning_tokens": 40,
+          "cached_tokens": 0
+        },
+        "detail": "len=50"
+      },
+      {
+        "id": "2_ifbench_60",
+        "expected_mode": "direct",
+        "mode": "direct",
+        "gate_reason": "meta_override_guard",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 2.65,
+        "token_stats": {
+          "calls": 1,
+          "prompt_tokens": 74,
+          "completion_tokens": 490,
+          "reasoning_tokens": 471,
+          "cached_tokens": 0
+        },
+        "detail": "{\"correct\": true, \"prompt_strict\": true, \"strict\": [true], \"loose\": [true]}"
+      },
+      {
+        "id": "3_macaq_extract_0",
+        "expected_mode": "direct",
+        "mode": "direct",
+        "gate_reason": "json_schema_extract_guard",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 2.79,
+        "token_stats": {
+          "calls": 1,
+          "prompt_tokens": 269,
+          "completion_tokens": 724,
+          "reasoning_tokens": 455,
+          "cached_tokens": 0
+        },
+        "detail": "{\"valid_json\": true, \"correct_leaves\": 18, \"total_leaves\": 18, \"exact\": true, \"extra_keys\": 0, \"correct\": true}"
+      },
+      {
+        "id": "4_supergpqa_0",
+        "expected_mode": "direct",
+        "mode": "direct",
+        "gate_reason": "mcq_guard",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 9.54,
+        "token_stats": {
+          "calls": 1,
+          "prompt_tokens": 264,
+          "completion_tokens": 1758,
+          "reasoning_tokens": 1749,
+          "cached_tokens": 0
+        },
+        "detail": "pred=H exp=H"
+      },
+      {
+        "id": "5_supergpqa_30",
+        "expected_mode": "direct",
+        "mode": "direct",
+        "gate_reason": "mcq_guard",
+        "fallback_used": false,
+        "passed": false,
+        "wall_s": 37.98,
+        "token_stats": {
+          "calls": 1,
+          "prompt_tokens": 352,
+          "completion_tokens": 6019,
+          "reasoning_tokens": 6010,
+          "cached_tokens": 0
+        },
+        "detail": "pred=I exp=G"
+      },
+      {
+        "id": "6_hmmt26_1",
+        "expected_mode": "reason",
+        "mode": "reason",
+        "gate_reason": "high_conf_escalate",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 29.1,
+        "token_stats": {
+          "calls": 7,
+          "prompt_tokens": 4832,
+          "completion_tokens": 4560,
+          "reasoning_tokens": 3305,
+          "cached_tokens": 0
+        },
+        "detail": "{\"prediction\": \"-1/21\", \"correct\": true}"
+      },
+      {
+        "id": "7_aime26_1",
+        "expected_mode": "reason",
+        "mode": "reason",
+        "gate_reason": "high_conf_escalate",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 7.71,
+        "token_stats": {
+          "calls": 3,
+          "prompt_tokens": 1687,
+          "completion_tokens": 1744,
+          "reasoning_tokens": 1465,
+          "cached_tokens": 0
+        },
+        "detail": "{\"prediction\": \"277\", \"correct\": true}"
+      },
+      {
+        "id": "8_oe01_systems",
+        "expected_mode": "think",
+        "mode": "think",
+        "gate_reason": "high_conf_escalate",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 45.08,
+        "token_stats": {
+          "calls": 7,
+          "prompt_tokens": 6829,
+          "completion_tokens": 7499,
+          "reasoning_tokens": 2847,
+          "cached_tokens": 0
+        },
+        "detail": "score=100.0% (4/4) quant_verified=True"
+      },
+      {
+        "id": "9_code_with_oracle",
+        "expected_mode": "code",
+        "mode": "code",
+        "gate_reason": "external_test_oracle",
+        "fallback_used": false,
+        "passed": true,
+        "wall_s": 31.84,
+        "token_stats": {
+          "calls": 2,
+          "prompt_tokens": 648,
+          "completion_tokens": 5470,
+          "reasoning_tokens": 5150,
+          "cached_tokens": 0
+        },
+        "detail": "sandbox_ok=True verified=True"
+      },
+      {
+        "id": "10_code_unoracled_abc399_f",
+        "expected_mode": "direct",
+        "mode": "direct",
+        "gate_reason": "hardware_policy_direct_code",
+        "fallback_used": false,
+        "passed": false,
+        "wall_s": 15.23,
+        "token_stats": {
+          "calls": 2,
+          "prompt_tokens": 1107,
+          "completion_tokens": 3213,
+          "reasoning_tokens": 2685,
+          "cached_tokens": 0
+        },
+        "detail": "syntax error: SyntaxError line 19: invalid syntax"
+      }
+    ]
+  }
+}

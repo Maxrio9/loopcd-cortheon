@@ -147,7 +147,7 @@ See [`patches/README.md`](patches/README.md) for patch-by-patch details.
 | SuperGPQA | 28/60 (46.7%) | 38/60 (63.3%) | |
 | Open-ended synthesis (`n=10`) | 0/10 (`4/10` at 16K) | 9/10 | `50.1 s` vs `80.2 s` median at 16K (−52% tokens) |
 
-Full paired statistics, confidence intervals, raw receipts, and negative ablations (including why an early hidden-state LoopCD variant did not hold up once length caps were controlled) live in [`docs/REPORT.md`](docs/REPORT.md), [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), and [`results/`](results).
+Full paired statistics, confidence intervals, raw receipts, negative ablations (including `LoopCD-Hidden`, kernel hill-climb ledger, `last_loop` KV tradeoffs, raw `CodeForge` budget traps, and Spark adapter+Cortheon Phase 2D receipts) live in [`docs/REPORT.md`](docs/REPORT.md), [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), [`docs/EXPERIMENTS_AND_DECISIONS.md`](docs/EXPERIMENTS_AND_DECISIONS.md), and [`results/`](results) ([`results/history/`](results/history)).
 
 ## Branches
 
@@ -157,9 +157,10 @@ Full paired statistics, confidence intervals, raw receipts, and negative ablatio
 ## Repository layout
 
 - [`flash_forge/`](flash_forge) & [`cortheon/`](cortheon): Gated Cortheon routing, hardware gating, stray rescue, sandboxed execution (`SECURITY.md`), proxy, and CLI.
+- [`docs/`](docs): [`REPORT.md`](docs/REPORT.md), [`FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), and [`EXPERIMENTS_AND_DECISIONS.md`](docs/EXPERIMENTS_AND_DECISIONS.md) (chronological log of everything tested, rejected, and kept).
 - [`patches/`](patches/README.md): Unified CUDA/TensorFold SM-aware + Patch 0050 series (`tensorfold-v5-sm-aware/`).
 - [`scripts/`](scripts): Paired evaluation runners and `analyze_loopcd_cortheon.py` (rebuilds `docs/REPORT.md` from receipts).
-- [`results/`](results): Raw JSON/JSONL receipts behind every table.
+- [`results/`](results): Raw JSON/JSONL receipts (`desktop_d1..d4`, `spark_stage3_gates_probes`) plus full chronological archive in [`results/history/`](results/history).
 - [`tests/`](tests): Unit and sandbox security tests (`pytest -q`).
 
 ---

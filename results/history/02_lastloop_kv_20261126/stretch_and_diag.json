@@ -1,0 +1,63 @@
+{
+  "kv_meta": {},
+  "diag_32k_two_hop": [
+    {
+      "id": "longctx-32768-two_hop-0",
+      "ok": false,
+      "finish_reason": "length",
+      "completion_tokens": 2048,
+      "wall_s": 45.567,
+      "expected": "V32768X0Z1",
+      "content_tail": "",
+      "reasoning_tail": "t an old book by the low wall.\nA new guest chose the long rope in the warm sun.\nThe old cook held the long rope for the next trip.\nA young boy used a red cup near the house.\nThe old cook saw a red cup"
+    },
+    {
+      "id": "longctx-32768-two_hop-1",
+      "ok": false,
+      "finish_reason": "length",
+      "completion_tokens": 2048,
+      "wall_s": 45.966,
+      "expected": "V32768X1Z1",
+      "content_tail": "",
+      "reasoning_tail": "he wet cloth by the low wall.\nThe kind nurse saw the small box by the low wall.\nA calm host lost the wet cloth for the next trip.\nThe farm hand saw a clean pan near the house.\nThe old cook used a blue"
+    }
+  ],
+  "stretch_1M": [
+    {
+      "id": "synth-500000-retrieve4-0",
+      "length_target": 500000,
+      "prompt_tokens": 478493,
+      "completion_tokens": 233,
+      "finish_reason": "stop",
+      "correct": true,
+      "wall_s": 328.678,
+      "device_vram_mib": 26706,
+      "proc_vram_mib": null,
+      "expected": [
+        "V500000X0Z0",
+        "V500000X0Z1",
+        "V500000X0Z2",
+        "V500000X0Z3"
+      ],
+      "content": "V500000X0Z0, V500000X0Z1, V500000X0Z2, V500000X0Z3"
+    },
+    {
+      "id": "synth-960000-retrieve4-0",
+      "length_target": 960000,
+      "prompt_tokens": 918322,
+      "completion_tokens": 490,
+      "finish_reason": "stop",
+      "correct": true,
+      "wall_s": 878.445,
+      "device_vram_mib": 26781,
+      "proc_vram_mib": null,
+      "expected": [
+        "V960000X0Z0",
+        "V960000X0Z1",
+        "V960000X0Z2",
+        "V960000X0Z3"
+      ],
+      "content": "ANSWER: V960000X0Z0, V960000X0Z1, V960000X0Z2, V960000X0Z3"
+    }
+  ]
+}

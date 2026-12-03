@@ -1,0 +1,333 @@
+{
+  "v4-4.0bpw-L0.5": {
+    "model_dir": "/mnt/local-ai-shared/local-ai-experiments/models/inkling-2-mini-exl3-staging/4.0bpw",
+    "loopcd_logits": "0.5",
+    "parallel": 16,
+    "waves": {
+      "1": {
+        "conc": 1,
+        "wall_s": 3.172,
+        "total_comp": 512,
+        "agg_tok_s": 161.39,
+        "med_stream_tok_s": 163.54,
+        "med_ttft_s": 0.046,
+        "drafted": 778,
+        "accepted": 345,
+        "accept_ratio": 0.443,
+        "speedup_vs_c1": 1.0,
+        "eff_vs_c1": 1.0
+      },
+      "2": {
+        "conc": 2,
+        "wall_s": 4.918,
+        "total_comp": 1024,
+        "agg_tok_s": 208.23,
+        "med_stream_tok_s": 109.74,
+        "med_ttft_s": 0.068,
+        "drafted": 1118,
+        "accepted": 595,
+        "accept_ratio": 0.532,
+        "speedup_vs_c1": 1.29,
+        "eff_vs_c1": 0.645
+      },
+      "4": {
+        "conc": 4,
+        "wall_s": 7.216,
+        "total_comp": 2048,
+        "agg_tok_s": 283.83,
+        "med_stream_tok_s": 73.44,
+        "med_ttft_s": 0.109,
+        "drafted": 1181,
+        "accepted": 739,
+        "accept_ratio": 0.626,
+        "speedup_vs_c1": 1.759,
+        "eff_vs_c1": 0.44
+      },
+      "8": {
+        "conc": 8,
+        "wall_s": 10.4,
+        "total_comp": 4096,
+        "agg_tok_s": 393.84,
+        "med_stream_tok_s": 51.06,
+        "med_ttft_s": 0.191,
+        "drafted": 1080,
+        "accepted": 635,
+        "accept_ratio": 0.588,
+        "speedup_vs_c1": 2.44,
+        "eff_vs_c1": 0.305
+      },
+      "16": {
+        "conc": 16,
+        "wall_s": 14.423,
+        "total_comp": 8192,
+        "agg_tok_s": 567.98,
+        "med_stream_tok_s": 37.02,
+        "med_ttft_s": 0.36,
+        "drafted": 1346,
+        "accepted": 813,
+        "accept_ratio": 0.604,
+        "speedup_vs_c1": 3.519,
+        "eff_vs_c1": 0.22
+      }
+    },
+    "v1_models": {
+      "object": "list",
+      "data": [
+        {
+          "id": "inkling-mini",
+          "object": "model",
+          "created": 1796139264,
+          "owned_by": "tensorfold",
+          "capabilities": {
+            "text_generation": true,
+            "context_fitted": false,
+            "call_gates": false,
+            "loop_guard": true,
+            "thinking_budget": true,
+            "reasoning": true,
+            "reasoning_optional": false,
+            "answer_limit": true,
+            "structures": true,
+            "logprobs": false,
+            "penalties": false,
+            "prompt_logprobs": false,
+            "prompt_cache": false,
+            "cache_salt": false,
+            "warm_turns": false,
+            "plain_only": false,
+            "decides": false,
+            "pictures": false,
+            "greedy_only": false,
+            "slide_conversations": false,
+            "vision": false,
+            "speech": false,
+            "embeddings": false,
+            "readouts": false,
+            "framed_structures": true,
+            "rerank": false,
+            "thinking_switch": true,
+            "thinking_applicable": false
+          },
+          "context_length": 32768,
+          "max_model_len": 32768,
+          "reasoning": {
+            "default_enabled": true,
+            "supported_efforts": [
+              "max",
+              "xhigh",
+              "high",
+              "medium",
+              "low",
+              "minimal"
+            ]
+          },
+          "input_types": [
+            "text"
+          ]
+        }
+      ]
+    },
+    "health": {
+      "status": "ok",
+      "model": "inkling-mini",
+      "model_ids": [
+        "inkling-mini"
+      ],
+      "max_batch_size": 16,
+      "warming": false,
+      "memory": {
+        "active": 25939709912,
+        "cache": 0,
+        "peak": 25939709912
+      },
+      "live": {
+        "connections": 0,
+        "waiting": 0,
+        "decode_tokens_per_second": 0.0,
+        "prefill_tokens_per_second": 0.0
+      },
+      "version": "1.3.4",
+      "backend": "cuda",
+      "device": "NVIDIA RTX PRO 4500 Blackwell"
+    },
+    "shared_prefix_waves": {
+      "2": {
+        "conc": 2,
+        "wall_s": 4.787,
+        "total_comp": 1024,
+        "agg_tok_s": 213.9,
+        "med_stream_tok_s": 119.15,
+        "med_ttft_s": 0.111,
+        "drafted": 1872,
+        "accepted": 708,
+        "accept_ratio": 0.378,
+        "speedup_vs_c1": 1.325
+      },
+      "4": {
+        "conc": 4,
+        "wall_s": 6.731,
+        "total_comp": 2048,
+        "agg_tok_s": 304.26,
+        "med_stream_tok_s": 79.89,
+        "med_ttft_s": 0.185,
+        "drafted": 1848,
+        "accepted": 1102,
+        "accept_ratio": 0.596,
+        "speedup_vs_c1": 1.885
+      }
+    },
+    "router_logprob_probe": {
+      "clear_math": {
+        "guided_choice": {
+          "status_code": 400,
+          "error": "{\"error\": {\"message\": \"logprobs are not supported by this model or backend\", \"type\": \"invalid_request_error\"}}"
+        },
+        "unmasked_letter": {
+          "status_code": 400,
+          "error": "{\"error\": {\"message\": \"logprobs are not supported by this model or backend\", \"type\": \"invalid_request_error\"}}"
+        }
+      },
+      "ambig_constraints": {
+        "guided_choice": {
+          "status_code": 400,
+          "error": "{\"error\": {\"message\": \"logprobs are not supported by this model or backend\", \"type\": \"invalid_request_error\"}}"
+        },
+        "unmasked_letter": {
+          "status_code": 400,
+          "error": "{\"error\": {\"message\": \"logprobs are not supported by this model or backend\", \"type\": \"invalid_request_error\"}}"
+        }
+      }
+    }
+  },
+  "v4-4.0bpw-off": {
+    "model_dir": "/mnt/local-ai-shared/local-ai-experiments/models/inkling-2-mini-exl3-staging/4.0bpw",
+    "loopcd_logits": "0",
+    "parallel": 16,
+    "waves": {
+      "1": {
+        "conc": 1,
+        "wall_s": 2.77,
+        "total_comp": 512,
+        "agg_tok_s": 184.85,
+        "med_stream_tok_s": 187.38,
+        "med_ttft_s": 0.041,
+        "drafted": 792,
+        "accepted": 355,
+        "accept_ratio": 0.448,
+        "speedup_vs_c1": 1.0,
+        "eff_vs_c1": 1.0
+      },
+      "2": {
+        "conc": 2,
+        "wall_s": 3.997,
+        "total_comp": 1024,
+        "agg_tok_s": 256.22,
+        "med_stream_tok_s": 131.3,
+        "med_ttft_s": 0.061,
+        "drafted": 1005,
+        "accepted": 623,
+        "accept_ratio": 0.62,
+        "speedup_vs_c1": 1.386,
+        "eff_vs_c1": 0.693
+      },
+      "4": {
+        "conc": 4,
+        "wall_s": 6.855,
+        "total_comp": 2048,
+        "agg_tok_s": 298.75,
+        "med_stream_tok_s": 76.88,
+        "med_ttft_s": 0.099,
+        "drafted": 992,
+        "accepted": 608,
+        "accept_ratio": 0.613,
+        "speedup_vs_c1": 1.616,
+        "eff_vs_c1": 0.404
+      },
+      "8": {
+        "conc": 8,
+        "wall_s": 9.117,
+        "total_comp": 4096,
+        "agg_tok_s": 449.27,
+        "med_stream_tok_s": 57.78,
+        "med_ttft_s": 0.172,
+        "drafted": 1323,
+        "accepted": 851,
+        "accept_ratio": 0.643,
+        "speedup_vs_c1": 2.43,
+        "eff_vs_c1": 0.304
+      },
+      "16": {
+        "conc": 16,
+        "wall_s": 12.831,
+        "total_comp": 8192,
+        "agg_tok_s": 638.47,
+        "med_stream_tok_s": 41.0,
+        "med_ttft_s": 0.326,
+        "drafted": 1445,
+        "accepted": 987,
+        "accept_ratio": 0.683,
+        "speedup_vs_c1": 3.454,
+        "eff_vs_c1": 0.216
+      }
+    }
+  },
+  "v4-4.75bpw-L0.5": {
+    "model_dir": "<HOME>/Work/storage-models/inkling-2-mini-exl3-4.75bpw-88eea271",
+    "loopcd_logits": "0.5",
+    "parallel": 16,
+    "waves": {
+      "1": {
+        "conc": 1,
+        "wall_s": 3.869,
+        "total_comp": 512,
+        "agg_tok_s": 132.32,
+        "med_stream_tok_s": 134.21,
+        "med_ttft_s": 0.06,
+        "drafted": 814,
+        "accepted": 331,
+        "accept_ratio": 0.407,
+        "speedup_vs_c1": 1.0,
+        "eff_vs_c1": 1.0
+      },
+      "2": {
+        "conc": 2,
+        "wall_s": 5.459,
+        "total_comp": 1024,
+        "agg_tok_s": 187.58,
+        "med_stream_tok_s": 95.64,
+        "med_ttft_s": 0.089,
+        "drafted": 924,
+        "accepted": 550,
+        "accept_ratio": 0.595,
+        "speedup_vs_c1": 1.418,
+        "eff_vs_c1": 0.709
+      },
+      "4": {
+        "conc": 4,
+        "wall_s": 8.763,
+        "total_comp": 2048,
+        "agg_tok_s": 233.71,
+        "med_stream_tok_s": 61.5,
+        "med_ttft_s": 0.142,
+        "drafted": 1284,
+        "accepted": 761,
+        "accept_ratio": 0.593,
+        "speedup_vs_c1": 1.766,
+        "eff_vs_c1": 0.442
+      },
+      "8": {
+        "conc": 8,
+        "wall_s": 12.04,
+        "total_comp": 4096,
+        "agg_tok_s": 340.19,
+        "med_stream_tok_s": 43.77,
+        "med_ttft_s": 0.246,
+        "drafted": 965,
+        "accepted": 607,
+        "accept_ratio": 0.629,
+        "speedup_vs_c1": 2.571,
+        "eff_vs_c1": 0.321
+      }
+    }
+  }
+}
