@@ -1,0 +1,185 @@
+From 40d63368f4034d98fdaaf499cf100bf33d216f0a Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 15:54:52 +0100
+Subject: [PATCH 4/5] inkling2: add opt-in experimental decode MoE pruning
+ (default off)
+
+---
+ zig/kernels/cuda/inkling2/decode_head.cuh     | 59 +++++++++++++++++++
+ zig/src/families/inkling2/loop_round.zig      |  3 +
+ zig/src/families/inkling2/ops.zig             | 27 +++++++++
+ .../platform/environment_inkling2_prompt.zig  |  4 ++
+ zig/src/platform/environment_test.zig         |  8 +++
+ 5 files changed, 101 insertions(+)
+
+diff --git a/zig/kernels/cuda/inkling2/decode_head.cuh b/zig/kernels/cuda/inkling2/decode_head.cuh
+index c6be51803..9e182a46f 100644
+--- a/zig/kernels/cuda/inkling2/decode_head.cuh
++++ b/zig/kernels/cuda/inkling2/decode_head.cuh
+@@ -57,6 +57,65 @@ extern "C" __global__ void __launch_bounds__(128) tf_ink2_topk_warp(
+     }
+ }
+ 
++extern "C" __global__ void __launch_bounds__(64) tf_ink2_prune_picks(
++    int* __restrict__ picks, float* __restrict__ weights, int rows, int experts, int slots,
++    int fixed_topk, int batch_prune, int keep_min, int min_wt_permille) {
++    if (rows <= 0 || rows > 8 || slots != 8 || experts <= 0 || experts > 256) return;
++    __shared__ int freq[256];
++    __shared__ int sp[8][8];
++    __shared__ float sw[8][8];
++    const int tid = threadIdx.x;
++    freq[tid] = 0;
++    freq[tid + 64] = 0;
++    freq[tid + 128] = 0;
++    freq[tid + 192] = 0;
++    const int r = tid >> 3, s = tid & 7;
++    if (r < rows) {
++        sp[r][s] = picks[tid];
++        sw[r][s] = weights[tid];
++    }
++    __syncthreads();
++    if (r < rows) {
++        const int e = sp[r][s];
++        if (e >= 0 && e < experts) atomicAdd(&freq[e], 1);
++    }
++    __syncthreads();
++    if (tid < rows) {
++        float orig_sum = 0.0f;
++        float top0 = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            orig_sum += sw[tid][i];
++            top0 = fmaxf(top0, sw[tid][i]);
++        }
++        bool keep[8];
++        float kept_sum = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            const int e = sp[tid][i];
++            if (fixed_topk > 0) {
++                keep[i] = (i < fixed_topk);
++            } else if (batch_prune) {
++                keep[i] = (i < keep_min) || (e >= 0 && e < experts && freq[e] >= 2) ||
++                          (sw[tid][i] * 1000.0f >= top0 * static_cast<float>(min_wt_permille));
++            } else {
++                keep[i] = true;
++            }
++            if (keep[i]) kept_sum += sw[tid][i];
++        }
++        if (kept_sum <= 1e-12f) {
++            keep[0] = true;
++            kept_sum = sw[tid][0];
++        }
++        const float ratio = kept_sum > 0.0f ? (orig_sum / kept_sum) : 1.0f;
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            picks[tid * 8 + i] = keep[i] ? sp[tid][i] : experts;
++            weights[tid * 8 + i] = keep[i] ? sw[tid][i] * ratio : 0.0f;
++        }
++    }
++}
++
+ namespace ink2h {
+ 
+ constexpr unsigned kNegativeInf = 0x007f, kPositiveInf = 0xff80;
+diff --git a/zig/src/families/inkling2/loop_round.zig b/zig/src/families/inkling2/loop_round.zig
+index 2ba4feb56..e4b15da93 100644
+--- a/zig/src/families/inkling2/loop_round.zig
++++ b/zig/src/families/inkling2/loop_round.zig
+@@ -603,6 +603,9 @@ fn executePromptImpl(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+         if (prof_on) try prof.?.visits[visit_i][5].record(s);
+         try ops.rowdotDecode(&k.glue, s, m.s.normalized, lw.router, m.s.route_scores, rows, c.experts, h, true, shape.decode);
+         try ops.topkWithWarp(&k.glue, s, m.s.route_scores, lw.router_bias, m.s.route_pick, m.s.route_weights, rows, c.experts, c.topk, c.route_scale, shape.decode and m.w.c.exl3 and k.glue.warp_router);
++        if (shape.decode and m.w.c.exl3 and rows <= 8 and c.topk == 8 and (k.glue.moe_topk > 0 or k.glue.moe_batch_prune)) {
++            try ops.prunePicks(&k.glue, s, m.s.route_pick, m.s.route_weights, rows, c.experts, c.topk);
++        }
+         if (prof_on) try prof.?.visits[visit_i][6].record(s);
+         switch (lw.experts) {
+             .modelopt => |e| try modelopt.run(&k.moe.modelopt, s, e, .{ .gate = c.gate_cap, .up = c.up_cap }, m.s.normalized, h, m.s.route_pick, m.s.route_weights, rows, c.topk, m.s.moe_out, m.s.moe_scratch),
+diff --git a/zig/src/families/inkling2/ops.zig b/zig/src/families/inkling2/ops.zig
+index 1ed78c082..692060967 100644
+--- a/zig/src/families/inkling2/ops.zig
++++ b/zig/src/families/inkling2/ops.zig
+@@ -78,6 +78,11 @@ pub const Kernels = struct {
+     topk: cuda.Function,
+     topk_warp: ?cuda.Function,
+     warp_router: bool,
++    prune_picks: ?cuda.Function,
++    moe_topk: u32,
++    moe_batch_prune: bool,
++    moe_keep_min: u32,
++    moe_min_wt: u32,
+     gateup: cuda.Function,
+     conv: cuda.Function,
+     conv_vec4: ?cuda.Function,
+@@ -125,6 +130,11 @@ pub const Kernels = struct {
+             .topk = try mod.function("tf_ink2_topk"),
+             .topk_warp = mod.function("tf_ink2_topk_warp") catch null,
+             .warp_router = warp_router,
++            .prune_picks = mod.function("tf_ink2_prune_picks") catch null,
++            .moe_topk = try @import("sys").environment.read(u32, "TF_INKLING2_MOE_TOPK", 0),
++            .moe_batch_prune = try @import("sys").environment.read(bool, "TF_INKLING2_MOE_BATCH_PRUNE", false),
++            .moe_keep_min = try @import("sys").environment.read(u32, "TF_INKLING2_MOE_KEEP_MIN", 4),
++            .moe_min_wt = try @import("sys").environment.read(u32, "TF_INKLING2_MOE_MIN_WT", 100),
+             .gateup = try mod.function("tf_ink2_gateup"),
+             .conv = try mod.function("tf_ink2_conv"),
+             .conv_vec4 = mod.function("tf_ink2_conv_vec4") catch null,
+@@ -299,6 +309,23 @@ pub fn topkWithWarp(k: *const Kernels, s: cuda.Stream, scores: u64, bias: u64, p
+     try go(k.topk, s, .{ .x = @intCast(rows) }, 512, &a);
+ }
+ 
++/// Optional decode expert pruning (fixed top-K or batch-aware frequency/weight pruning) setting dropped slots to `experts`.
++pub fn prunePicks(k: *const Kernels, s: cuda.Stream, pick: u64, wts: u64, rows: usize, experts: usize, slots: usize) !void {
++    if (rows == 0 or rows > 8 or slots != 8 or experts > 256) return;
++    const f = k.prune_picks orelse return;
++    var a: cuda.Args = .{};
++    a.add(pick);
++    a.add(wts);
++    a.add(int(rows));
++    a.add(int(experts));
++    a.add(int(slots));
++    a.add(int(k.moe_topk));
++    a.add(int(@intFromBool(k.moe_batch_prune)));
++    a.add(int(k.moe_keep_min));
++    a.add(int(k.moe_min_wt));
++    try go(f, s, .{ .x = 1 }, 64, &a);
++}
++
+ /// The softcapped SwiGLU epilogue over `p` (row, slot) pairs, `n` wide: the grid of exl3_experts' gate/up epilogue.
+ pub fn gateup(k: *const Kernels, s: cuda.Stream, g: GateUpArgs) !void {
+     var a: cuda.Args = .{};
+diff --git a/zig/src/platform/environment_inkling2_prompt.zig b/zig/src/platform/environment_inkling2_prompt.zig
+index 56f172971..d12f69b01 100644
+--- a/zig/src/platform/environment_inkling2_prompt.zig
++++ b/zig/src/platform/environment_inkling2_prompt.zig
+@@ -17,4 +17,8 @@ pub const rules = [_]Rule{
+     .{ .name = "TF_EXL3_MIN_TILES", .scope = .cuda, .kind = .u32, .only = &.{ 0, 2, 3, 4, 6, 8 }, .forms = "0, 2, 3, 4, 6, or 8 (default 0 auto from SM count; min K tiles per warp in EXL3 decode split-K)" },
+     .{ .name = "TF_INKLING2_GATE_SPLIT", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default auto: 0 on sm_120 >= 120 SMs, 1 on Spark/others; split decode gate up/norm)" },
+     .{ .name = "TF_INKLING2_MOE_GATE_SK", .scope = .cuda, .kind = .u32, .only = &.{ 0, 1, 2, 4 }, .forms = "0, 1, 2, or 4 (default 0 auto; Mini decode MoE gate/up split-K)" },
++    .{ .name = "TF_INKLING2_MOE_TOPK", .scope = .cuda, .kind = .u32, .only = &.{ 0, 4, 5, 6, 7 }, .forms = "0, 4, 5, 6, or 7 (default 0 off; experimental fixed lossy decode top-K expert cap)" },
++    .{ .name = "TF_INKLING2_MOE_BATCH_PRUNE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0 off; experimental lossy decode batch-frequency/weight expert pruning)" },
++    .{ .name = "TF_INKLING2_MOE_KEEP_MIN", .scope = .cuda, .kind = .u32, .only = &.{ 2, 3, 4, 5, 6 }, .forms = "2, 3, 4, 5, or 6 (default 4; min kept expert slots per row under TF_INKLING2_MOE_BATCH_PRUNE=1)" },
++    .{ .name = "TF_INKLING2_MOE_MIN_WT", .scope = .cuda, .kind = .u32, .min = 0, .max = 1000, .forms = "0..1000 (default 100; weight permille vs top-0 threshold under TF_INKLING2_MOE_BATCH_PRUNE=1)" },
+ };
+diff --git a/zig/src/platform/environment_test.zig b/zig/src/platform/environment_test.zig
+index feba668a0..2b80b2daa 100644
+--- a/zig/src/platform/environment_test.zig
++++ b/zig/src/platform/environment_test.zig
+@@ -112,6 +112,14 @@ const valid = [_]Case{
+     .{ .name = "TF_INKLING2_GATE_SPLIT", .raw = "1", .n = 1 },
+     .{ .name = "TF_INKLING2_MOE_GATE_SK", .raw = "0", .n = 0 },
+     .{ .name = "TF_INKLING2_MOE_GATE_SK", .raw = "2", .n = 2 },
++    .{ .name = "TF_INKLING2_MOE_TOPK", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_MOE_TOPK", .raw = "6", .n = 6 },
++    .{ .name = "TF_INKLING2_MOE_BATCH_PRUNE", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_MOE_BATCH_PRUNE", .raw = "1", .n = 1 },
++    .{ .name = "TF_INKLING2_MOE_KEEP_MIN", .raw = "4", .n = 4 },
++    .{ .name = "TF_INKLING2_MOE_MIN_WT", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_MOE_MIN_WT", .raw = "100", .n = 100 },
++    .{ .name = "TF_INKLING2_MOE_MIN_WT", .raw = "1000", .n = 1000 },
+     .{ .name = "TF_INKLING2_EXPERT_SENTINEL", .raw = "1", .n = 1 },
+     .{ .name = "TF_INKLING2_FP8_TARGET_HEAD", .raw = "1", .n = 1 },
+     .{ .name = "TF_INKLING2_VERIFY_CAP", .raw = "1", .n = 1 },
+-- 
+2.56.1
+

@@ -612,12 +612,15 @@ def test_proxy_response_format_passthrough_and_cli_flags(monkeypatch):
         "--probe-hardware",
         "--gate-confidence",
         "0.91",
+        "--gate-margin",
+        "0.50",
         "--no-strict-gates",
     ])
     cfg = captured_cfg["cfg"]
     assert cfg.hardware_profile == "multi_gpu"
     assert cfg.auto_probe_hardware is True
     assert abs(cfg.gate_min_confidence - 0.91) < 1e-6
+    assert abs(cfg.gate_min_margin - 0.50) < 1e-6
     assert cfg.strict_gates is False
 
 

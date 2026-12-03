@@ -241,6 +241,7 @@ def create_app(
     auto_probe_hardware: bool = False,
     strict_gates: bool = True,
     gate_min_confidence: float = 0.80,
+    gate_min_margin: float = 0.35,
     code_hc2: bool = True,
     reason_deep_escalate_budget: Optional[int] = 26000,
 ) -> FastAPI:
@@ -287,6 +288,7 @@ def create_app(
                     auto_probe_hardware=auto_probe_hardware,
                     strict_gates=strict_gates,
                     gate_min_confidence=gate_min_confidence,
+                    gate_min_margin=gate_min_margin,
                 )
             )
         if forge_deep is None:
@@ -305,6 +307,7 @@ def create_app(
                     auto_probe_hardware=auto_probe_hardware,
                     strict_gates=strict_gates,
                     gate_min_confidence=gate_min_confidence,
+                    gate_min_margin=gate_min_margin,
                 )
             )
         return forge_default, forge_deep

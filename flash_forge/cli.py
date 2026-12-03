@@ -84,6 +84,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_solve.add_argument("--hardware", choices=["auto", "single_gpu", "multi_gpu", "api"], default="auto", help="Hardware parallelism profile (default: auto)")
     p_solve.add_argument("--probe-hardware", action="store_true", help="Probe live C={1,2,4} concurrency scaling before resolving policy")
     p_solve.add_argument("--gate-confidence", type=float, default=0.80, help="Minimum router logprob confidence required to escalate out of direct")
+    p_solve.add_argument("--gate-margin", type=float, default=0.35, help="Minimum router logprob margin required to escalate out of direct")
     p_solve.add_argument("--no-strict-gates", action="store_true", help="Disable strict escalation confidence & domain eligibility gates")
     p_solve.add_argument("--no-memory", action="store_true")
     p_solve.add_argument("--record-flywheel", action="store_true", help="Auto-record verified Wave-2 rescue pairs to ~/.cortheon/flywheel.jsonl")
@@ -100,6 +101,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_proxy.add_argument("--hardware", choices=["auto", "single_gpu", "multi_gpu", "api"], default="auto", help="Hardware parallelism profile (default: auto)")
     p_proxy.add_argument("--probe-hardware", action="store_true", help="Probe live C={1,2,4} concurrency scaling on startup")
     p_proxy.add_argument("--gate-confidence", type=float, default=0.80, help="Minimum router logprob confidence required to escalate out of direct")
+    p_proxy.add_argument("--gate-margin", type=float, default=0.35, help="Minimum router logprob margin required to escalate out of direct")
     p_proxy.add_argument("--no-strict-gates", action="store_true", help="Disable strict escalation confidence & domain eligibility gates")
     p_proxy.add_argument("--no-code-hc2", action="store_true", help="Disable fast CodeForge hc2 profile in favor of full deep multi-wave repair")
     p_proxy.add_argument("--reason-deep-budget", type=int, default=26000, help="Deep escalation thinking budget for ReasonForge Wave 2/3 (default: 26000)")
@@ -547,6 +549,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             auto_probe_hardware=args.probe_hardware,
             strict_gates=not args.no_strict_gates,
             gate_min_confidence=args.gate_confidence,
+            gate_min_margin=args.gate_margin,
             code_hc2=not args.no_code_hc2,
             reason_deep_escalate_budget=args.reason_deep_budget,
         )
@@ -598,6 +601,7 @@ def main(argv: Optional[list[str]] = None) -> None:
                 auto_probe_hardware=args.probe_hardware,
                 strict_gates=not args.no_strict_gates,
                 gate_min_confidence=args.gate_confidence,
+                gate_min_margin=args.gate_margin,
             )
             async with FlashForge(cfg) as ff:
                 force = None if args.mode == "auto" else args.mode

@@ -1,7 +1,7 @@
-From 27c01422dc00c5d48379c8d09bab26ccc9d5339f Mon Sep 17 00:00:00 2001
+From 4539145428708b571514eaaf1f2a5187c0734e0f Mon Sep 17 00:00:00 2001
 From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 18:33:32 +0100
-Subject: [PATCH] inkling2: port Patch 0050 stray-call rescue
+Subject: [PATCH 5/5] inkling2: port Patch 0050 stray-call rescue
  (TF_INKLING2_STRAY_CALLS)
 
 Port stray-call rescue from MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold (Patch 0050, contributed by @CaryPalmerr / professorpalmer) onto the token-ID Inkling 2 parser.
@@ -24,7 +24,7 @@ Port stray-call rescue from MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold (Patch
  create mode 100644 zig/src/server/inkling2_stray.zig
 
 diff --git a/zig/src/platform/environment.zig b/zig/src/platform/environment.zig
-index de59ba346..21edc2b79 100644
+index c6a38a3ba..e1d837213 100644
 --- a/zig/src/platform/environment.zig
 +++ b/zig/src/platform/environment.zig
 @@ -38,6 +38,8 @@ pub fn isReal(kind: Kind) bool {
@@ -37,7 +37,7 @@ index de59ba346..21edc2b79 100644
      .{ .name = "TF_INKLING2_EXL3_GM_WIDE", .scope = .cuda, .kind = .toggle, .forms = "use wider Mini EXL3 MXFP8 expert tiles (default on sm_120 and sm_121)" },
      .{ .name = "TF_INKLING2_PREFILL_BALANCE", .scope = .cuda, .kind = .toggle, .forms = "balance Mini EXL3 prompt passes between cache marks" },
 diff --git a/zig/src/platform/environment_test.zig b/zig/src/platform/environment_test.zig
-index f12aa5ae4..a1db13f47 100644
+index 2b80b2daa..c7900b37a 100644
 --- a/zig/src/platform/environment_test.zig
 +++ b/zig/src/platform/environment_test.zig
 @@ -38,6 +38,10 @@ const Case = struct { name: []const u8, raw: []const u8, n: u64 };
