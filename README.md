@@ -2,146 +2,174 @@
 
 # LoopCD-Cortheon
 
-**Get more right answers from a local reasoning model on one GPU, and stop it from burning minutes in silent thinking
-loops.**
+**Get more right answers from a local reasoning model on one GPU, and stop it from burning minutes in silent thinking loops.**
 
-LoopCD-Cortheon is a tuned stack for [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) and
-other local models. It combines three things: **LoopCD-Logits** decoding, **Gated Cortheon** verification, and
-**Patch 0050** stray tool-call rescue. It runs on top of any OpenAI-compatible local server, or natively inside
-[TensorFold](https://github.com/ashhart/TensorFold).
+LoopCD-Cortheon combines **LoopCD-Logits** (trimming runaway internal thinking loops inside the engine), **Gated Cortheon** (hardware-aware routing and sandboxed Python/SymPy/Z3/code verification), and **Patch 0050** (rescuing stray tool calls instead of dropping turns). Use the verification proxy on **any local OpenAI-compatible server**, or run the full stack natively on **Linux + NVIDIA CUDA GPUs**.
+
+---
 
 ## Why tokens per second is the wrong number
 
-Reasoning models can get stuck thinking in circles: re-checking the same step, or never writing the answer. A server
-can show a great tokens/second figure while the model spends those tokens going nowhere. What you actually wait for
-is the **time until a correct answer**. That is what this stack improves, even though raw decode speed drops a little
-(see the trade-off below).
+Reasoning models can get stuck thinking in circles: re-checking the same step or hitting length caps without writing an answer. A server can look fast on a `tok/s` counter while the model spends those tokens going nowhere.
+
+What you actually wait for is **time until a verified, working answer**. Even though LoopCD-Logits lowers raw single-stream decode speed slightly (`11–18%`), real agent loops finish faster with fewer tokens, and hard tasks solve dramatically more often.
 
 ## What you get
 
-All numbers are measured, with paired statistics, in [`docs/REPORT.md`](docs/REPORT.md). Inkling 2 Mini, EXL3
-4.0 bpw, on a single 32 GB RTX PRO 4500 unless noted.
+All numbers below are paired measurements in [`docs/REPORT.md`](docs/REPORT.md) on **Inkling 2 Mini** (`EXL3 4.0 bpw` + DFlash2) on a single **32 GB RTX PRO 4500 Blackwell**:
 
-> **Agents finish faster.** On Python REPL agent tasks, LoopCD-Logits cut median time from **35.8 s to 18.1 s (49%
-> less)** and median tokens from **7,442 to 3,130 (58% fewer)**. Across all 36 multi-turn agent tasks, the pass rate
-> rose from **16/36 to 20/36**. On the tasks both runs solved, they finished **17% faster with 29% fewer tokens**,
-> and degenerate thinking loops went from **3 to 0**.
+> **Agents finish faster.** On Python REPL coding agent tasks (`n=12`), LoopCD-Logits cut median time from **35.8 s → 18.1 s (−49.5%)** and median tokens from **7,442 → 3,130 (−57.9%)**. Across all 36 multi-turn agent tasks, passes rose from **16/36 → 20/36**; on jointly solved tasks, agents finished **17% faster with 29% fewer tokens**, and degenerate loop traps dropped from **3 → 0**.
 >
-> **More tasks solved.** Gated Cortheon + LoopCD-Logits raised accuracy across 8 benchmarks from **58.9% to 72.9%**
-> (**+14.0 points**, 245/336, 95% CI +9.8 to +18.5, McNemar p < 0.0001):
-> - LiveCodeBench hard: 20% → 45%
-> - AIME 2026: 76.7% → 93.3%
-> - SuperGPQA: 46.7% → 63.3%
+> **More tasks solved.** Gated Cortheon + LoopCD-Logits lifted overall accuracy across 8 benchmarks (`n=336` paired) from **58.9% → 72.9%** (**+14.0 pp**, `245/336`, 95% CI `+9.8` to `+18.5`, McNemar `p < 0.0001`):
+> - LiveCodeBench hard: **20.0% → 45.0%** (`12/60 → 27/60`)
+> - AIME 2026: **76.7% → 93.3%** (`23/30 → 28/30`)
+> - HMMT Feb 2026: **56.7% → 73.3%** (`17/30 → 22/30`)
+> - SuperGPQA: **46.7% → 63.3%** (`28/60 → 38/60`)
 >
-> **Open-ended work completes.** On 10 open-ended synthesis tasks: **0/10 → 9/10**. That's **4/10 → 9/10** even
-> against a plain run given twice the output budget (16K tokens). It also took **38% less median time (80.2 s →
-> 50.1 s)** and **52% fewer tokens (16,384 → 7,939)** than that 16K run.
+> **Open-ended synthesis actually finishes.** On 10 open-ended tasks at an 8K budget: **0/10 → 9/10**. Even against a plain run given twice the output budget (`16K` tokens), LoopCD-Cortheon improved **4/10 → 9/10** in **38% less median time (`80.2 s → 50.1 s`)** and **52% fewer tokens (`16,384 → 7,939`)**.
 >
-> **Stray tool calls are rescued, not lost.** Patch 0050 recovered the stray tool call in **6/6** A/B probes on each of
-> two DGX Sparks. The patch only made those turns usable: generation was token-identical with it on and off.
+> **Stray tool calls are rescued, not lost.** Patch 0050 recovered stray tool/code turns in **6/6** A/B probes on each of two DGX Sparks with bit-identical non-stray generation.
 >
-> **The trade-off.** Raw decode speed drops about 11–18% at one and sixteen streams with LoopCD-Logits on (11% for
-> EXL3 at one stream, up to 18% for NVFP4). Task time still falls on agent loops and open-ended work. Hard competitive coding is slower: about
-> **1.9× the wall time** for **more than twice the solved problems (12 → 27 of 60)**.
+> **Honest trade-offs.** Raw decode speed drops `~11–18%` with LoopCD-Logits on (`11%` on EXL3 C=1, up to `18%` on NVFP4). Agent loops and open-ended synthesis still finish faster overall; hard competitive coding takes longer (`~1.9–2.0×` median wall time) to more than double solved problems (`12 → 27 of 60`).
 
-## How it works
+---
 
-- **LoopCD-Logits.** Inkling runs its middle layers several times per token. LoopCD compares the first pass's
-  prediction with the final one, and pushes the output away from the early "first guess" (adaptive strength 0.5).
-  The model commits to answers instead of looping.
-- **Gated Cortheon.** Each request is routed: easy ones go **direct**, hard math goes to **reason** (several
-  parallel attempts that are checked by running Python/SymPy/Z3), code goes to **CodeForge**, and design questions go
-  to **think**. A hardware gate uses your GPU's measured (or preset) throughput curve for parallel streams. It only
-  spends extra streams where they pay off, so a single GPU isn't flooded.
-- **Patch 0050.** Sometimes the model writes a tool call or code block in a place the server doesn't expect. Instead
-  of dropping that turn, Patch 0050 turns it back into a usable call. The engine side is a TensorFold patch. The
-  client side (`flash_forge/stray_rescue.py`) also protects you on unpatched servers: vLLM, SGLang, llama.cpp,
-  Ollama, oMLX.
+## Requirements (CUDA vs. Universal Proxy)
+
+| Mode | What You Get | Platform & Hardware Requirements |
+|---|---|---|
+| **Option A — Cortheon Proxy** | Gated Cortheon routing, sandboxed `B=4` Python/SymPy/Z3 & `CodeForge` consensus, client-side stray-call rescue | **Any OS** (Linux, macOS, Windows), Python `3.11+`, any local OpenAI-compatible server (`Ollama`, `llama.cpp`, `vLLM`, `LM Studio`, `TensorFold`) |
+| **Option B — Full Native CUDA Stack** | Everything in Option A **+ LoopCD-Logits engine decoding + SM-aware EXL3 kernels + Patch 0050** (required to reproduce the `LoopCD` + `Cortheon` numbers) | **Linux + NVIDIA CUDA GPU required:** RTX 30 (`sm_86`), RTX 40 (`sm_89`), RTX 50 / RTX PRO Blackwell (`sm_120`), or DGX Spark (`sm_121`). Requires NVIDIA CUDA `13+` driver, `nvcc 13.2+` (`13.4` recommended for Blackwell), `Zig 0.17.0`, and `16 GB+` VRAM (`3.3bpw`) or `24–32 GB+` (`4.0bpw` + parallel verification) |
+
+*(Python verification code executes inside an OS sandbox — `bubblewrap` (`bwrap`) on Linux or Seatbelt on macOS. See [`SECURITY.md`](SECURITY.md) for sandbox guarantees and `cortheon guard`'s non-Python runner note.)*
+
+---
 
 ## Quickstart
 
-### Option A: works today with any local model server
+### Let your coding agent set it up
 
-Use this with Ollama, llama.cpp, vLLM, LM Studio or TensorFold.
+Copy and paste this prompt into **Claude Code**, **Codex**, **Cursor**, or **OpenCode**:
 
-```sh
-# 1. Install
-git clone https://github.com/Maxrio9/loopcd-cortheon.git && cd loopcd-cortheon
-uv venv .venv && uv pip install --python .venv/bin/python -e .
-# (without uv: python3 -m venv .venv && .venv/bin/pip install -e .)
-
-# 2. See it on your own model: a 60-second plain vs Cortheon race
-.venv/bin/cortheon showdown --url http://127.0.0.1:8080/v1
-
-# 3. Run the proxy and point your apps at http://127.0.0.1:18652/v1
-#    Ollama: http://127.0.0.1:11434/v1 · llama.cpp: http://127.0.0.1:8080/v1 · LM Studio: http://127.0.0.1:1234/v1
-.venv/bin/cortheon proxy --upstream http://127.0.0.1:8080/v1 --port 18652
-
-# 4. Optional: add the /cortheon command to Claude Code, Cursor, OpenCode, Codex, OMP and Pi
-.venv/bin/cortheon install-commands --harness all
+```text
+Set up LoopCD-Cortheon on this machine:
+1. Check `nvidia-smi`, OS, `python3`, `zig`, and `nvcc` first.
+   - If I have an NVIDIA CUDA GPU (`sm_86`/`sm_89`/`sm_120`/`sm_121`) with CUDA 13+, `nvcc >= 13.2`, and Zig `0.17.0`, build the full native TensorFold stack (Option B):
+     - Clone `https://github.com/Maxrio9/TensorFold.git` branch `inkling2-mini-sm-aware` (contains LoopCD-Logits, SM-aware EXL3 kernels, and Patch 0050 pre-applied).
+     - Compile with `zig build native -Dsm=<detected_sm> -Dnvcc="$(command -v nvcc)" -Doptimize=safe` (add `-Dtarget=aarch64-linux-gnu.2.28` on DGX Spark `sm_121`).
+     - Download `Maxrio/Inkling-2-Mini-exl3` (`3.3bpw` on 16 GB VRAM or `4.0bpw` on 24 GB+) plus DFlash2 (`Maxrio/Inkling-2-Mini-DFlash2-FP8` on Blackwell or `incoai/Inkling-2-Mini-DFlash2` on RTX 30/40) and start `tensorfold-native serve` with `--kv-cache fp8 --parallel 8 --loopcd-logits 0.5 --port 8080`.
+   - Otherwise, use my already-running local OpenAI-compatible server as upstream (`http://127.0.0.1:8080/v1`, Ollama `:11434/v1`, or LM Studio `:1234/v1`).
+2. Clone `https://github.com/Maxrio9/loopcd-cortheon.git`, create a venv with Python 3.11+ (`uv venv .venv && uv pip install --python .venv/bin/python -e .`), run `.venv/bin/cortheon doctor`, and test `.venv/bin/cortheon showdown --url http://127.0.0.1:8080/v1`.
+3. Start `.venv/bin/cortheon proxy --upstream http://127.0.0.1:8080/v1 --port 18652` and tell me the ready OpenAI endpoint (`http://127.0.0.1:18652/v1`) and Cockpit URL (`http://127.0.0.1:18652/ui`).
 ```
 
-The proxy exposes the model `cortheon`, which routes automatically. You can also force a mode: `cortheon:reason`,
-`cortheon:code`, `cortheon:think` or `cortheon:fast`. Tool-calling turns from coding agents pass straight through.
-Run `.venv/bin/cortheon doctor` to check your sandbox and backend.
+### Option A: One-command quickstart (works today with any local server)
 
-LoopCD-Logits itself lives in the inference engine, so Option A gives you Gated Cortheon and client-side stray
-rescue. For all three parts, use Option B.
-
-### Option B: full native stack (TensorFold + patches)
-
-Apply the patch stack in [`patches/tensorfold-v5-sm-aware/`](patches/tensorfold-v5-sm-aware) to TensorFold
-`f69e94bd4` (branch `inkling2-mini-sm-aware` of our TensorFold fork). That base already contains adaptive
-LoopCD-Logits; the stack adds SM-aware kernels and Patch 0050.
+Use this with **Ollama**, **llama.cpp**, **vLLM**, **LM Studio**, or **TensorFold**:
 
 ```sh
-git clone https://github.com/Maxrio9/TensorFold.git && cd TensorFold
-git checkout f69e94bd4
+git clone https://github.com/Maxrio9/loopcd-cortheon.git && cd loopcd-cortheon && \
+  (command -v uv >/dev/null && uv venv .venv && uv pip install --python .venv/bin/python -e . || { python3 -m venv .venv && .venv/bin/pip install -e .; }) && \
+  .venv/bin/cortheon showdown --url http://127.0.0.1:8080/v1 && \
+  .venv/bin/cortheon proxy --upstream http://127.0.0.1:8080/v1 --port 18652
+```
+
+Swap `--upstream` for your server (`http://127.0.0.1:11434/v1` for Ollama, `:8080/v1` for llama.cpp/TensorFold, `:1234/v1` for LM Studio). Add `--model <id>` if your backend requires a specific model name.
+
+- Point your apps at `http://127.0.0.1:18652/v1` using model `cortheon` (auto-routes), `cortheon:reason`, `cortheon:code`, `cortheon:think`, or `cortheon:fast`, or open the live dashboard at `http://127.0.0.1:18652/ui`.
+- Install `/cortheon` into Claude Code, Codex, Cursor, OpenCode, OMP, or Pi: `.venv/bin/cortheon install-commands --harness all`.
+- Run `.venv/bin/cortheon doctor` anytime to verify your sandbox (`bwrap` on Linux) and backend connection. See [`GETTING_STARTED.md`](GETTING_STARTED.md) for per-harness configs and challenge prompts.
+
+*(Option A gives you Gated Cortheon and client-side `stray_rescue.py`; for engine-level **LoopCD-Logits**, use **Option B** on NVIDIA CUDA.)*
+
+### Option B: Full native stack on NVIDIA CUDA (`LoopCD-Logits` + `Patch 0050` + `Cortheon`)
+
+The branch [`inkling2-mini-sm-aware`](https://github.com/Maxrio9/TensorFold/tree/inkling2-mini-sm-aware) on [`Maxrio9/TensorFold`](https://github.com/Maxrio9/TensorFold) already includes the full `f69e94bd4` LoopCD-Logits engine base **plus** all 5 patches from [`patches/tensorfold-v5-sm-aware/`](patches/tensorfold-v5-sm-aware) pre-applied (`453914542`):
+
+**1. Build TensorFold for your NVIDIA CUDA GPU** (Linux, Zig `0.17.0`, CUDA `nvcc 13.2+` / `13.4` recommended for Blackwell):
+
+```sh
+git clone -b inkling2-mini-sm-aware https://github.com/Maxrio9/TensorFold.git
+cd TensorFold
+zig build native -Dsm=120 -Dnvcc="$(command -v nvcc)" -Doptimize=safe
+```
+
+Set `-Dsm=` to match your CUDA card: `86` (RTX 30), `89` (RTX 40), `120` (RTX 50 / RTX PRO Blackwell), `86,89,120` (multi-arch desktop), or `-Dsm=121 -Dtarget=aarch64-linux-gnu.2.28` (DGX Spark). Binary builds at `./zig-out/native/bin/tensorfold-native`.
+
+**2. Download weights (`4.0bpw` for 24–32 GB+, `3.3bpw` for 16 GB) + DFlash2 drafter, and serve with LoopCD-Logits:**
+
+```sh
+hf download Maxrio/Inkling-2-Mini-exl3 --revision 4.0bpw --local-dir ./inkling-mini
+(cd ./inkling-mini && sha256sum --check --strict SHA256SUMS)
+# Drafter: Maxrio/Inkling-2-Mini-DFlash2-FP8 (RTX 50 / RTX PRO / Spark) or incoai/Inkling-2-Mini-DFlash2 (RTX 30 / 40)
+hf download Maxrio/Inkling-2-Mini-DFlash2-FP8 --local-dir ./inkling-mini/dflash2
+
+export INKLING_THINK_CLOSE_NOTE=$'\n\nThinking budget reached; I act now.'
+./zig-out/native/bin/tensorfold-native serve ./inkling-mini \
+  --name inkling-2-mini --drafter ./inkling-mini/dflash2 \
+  --kv-cache fp8 --parallel 8 --loopcd-logits 0.5 --port 8080
+```
+
+Then start `cortheon proxy --upstream http://127.0.0.1:8080/v1 --port 18652` from your `loopcd-cortheon` checkout. Prefer automatic GPU detection & per-card VRAM sizing (`16 GB` / `24 GB` / `32 GB` / `DGX Spark`)? Use [`Maxrio9/inkling-2-mini-exl3-recipes`](https://github.com/Maxrio9/inkling-2-mini-exl3-recipes).
+
+<details>
+<summary>Inspecting or replaying the 5 engine patches manually on base commit <code>f69e94bd4</code></summary>
+
+Both [`inkling2-mini-decode-hill`](https://github.com/Maxrio9/TensorFold/tree/inkling2-mini-decode-hill) (`f69e94bd4`, LoopCD-Logits base) and [`inkling2-mini-sm-aware`](https://github.com/Maxrio9/TensorFold/tree/inkling2-mini-sm-aware) (`453914542`, with all 5 patches applied) are published on `Maxrio9/TensorFold`. To audit or apply the series by hand:
+
+```sh
+git clone -b inkling2-mini-decode-hill https://github.com/Maxrio9/TensorFold.git && cd TensorFold
 git am /path/to/loopcd-cortheon/patches/tensorfold-v5-sm-aware/*.patch
 ```
 
-Then build TensorFold as its own docs describe. [`patches/README.md`](patches/README.md) lists what each patch does,
-and [`GETTING_STARTED.md`](GETTING_STARTED.md) covers serving with Cortheon built in, and connecting coding agents.
+See [`patches/README.md`](patches/README.md) for patch-by-patch details.
+
+</details>
+
+---
+
+## How it works
+
+- **LoopCD-Logits.** Inkling 2 Mini runs its shared recurrent core 3 times per token. `LoopCD-Logits` keeps all 3 core passes intact, runs an independent pass-1 reference coda with control/thinking delimiters shielded bitwise, and adaptively contrasts final vs. early logits (`0.5`). The model commits to answers instead of spinning in loops.
+- **Gated Cortheon.** Requests are routed dynamically: easy prompts stay **direct**, hard math goes to **reason** (parallel execution-verified Python/SymPy/Z3 consensus with Wave-1 early abort), coding goes to **CodeForge**, and architecture/design questions go to **think**. A hardware gate reads your GPU's concurrency scaling curve so verification only spends parallel streams where they pay off on a single card.
+- **Patch 0050 (`stray_rescue`).** Recovers usable tool calls or code blocks emitted outside expected parser delimiters — both inside TensorFold (`TF_INKLING2_STRAY_CALLS=1`) and client-side across Ollama, vLLM, SGLang, llama.cpp, and LM Studio (`flash_forge/stray_rescue.py`).
 
 ## Benchmark summary
 
 | Test | Baseline | LoopCD-Cortheon | Notes |
 |---|---:|---:|---|
-| 36 multi-turn agent tasks (pass) | 16/36 | 20/36 | +11.1 pp, loops 3 → 0 |
-| Python REPL agents (median time / tokens) | 35.8 s / 7,442 | 18.1 s / 3,130 | LoopCD-Logits only |
-| 8 benchmarks, 336 items | 198/336 (58.9%) | 245/336 (72.9%) | +14.0 pp, p < 0.0001 |
-| LiveCodeBench hard | 12/60 | 27/60 | ~1.9× wall time |
-| AIME 2026 | 23/30 | 28/30 | |
-| HMMT Feb 2026 | 17/30 | 22/30 | |
-| SuperGPQA | 28/60 | 38/60 | |
-| Open-ended synthesis | 0/10 (4/10 at 16K) | 9/10 | 50.1 s vs 80.2 s median at 16K |
+| 36 multi-turn agent tasks (pass) | 16/36 | 20/36 | +11.1 pp, loop traps 3 → 0 |
+| Python REPL agents (median time / tokens) | 35.8 s / 7,442 | 18.1 s / 3,130 | LoopCD-Logits only (−49.5% wall / −57.9% tok) |
+| 8 benchmarks, `n=336` paired items | 198/336 (58.9%) | 245/336 (72.9%) | +14.0 pp, `+55/−8`, McNemar `p < 0.0001` |
+| LiveCodeBench hard | 12/60 (20.0%) | 27/60 (45.0%) | ~1.9–2.0× wall time |
+| AIME 2026 | 23/30 (76.7%) | 28/30 (93.3%) | |
+| HMMT Feb 2026 | 17/30 (56.7%) | 22/30 (73.3%) | |
+| SuperGPQA | 28/60 (46.7%) | 38/60 (63.3%) | |
+| Open-ended synthesis (`n=10`) | 0/10 (`4/10` at 16K) | 9/10 | `50.1 s` vs `80.2 s` median at 16K (−52% tokens) |
 
-Full tables, confidence intervals and the configs we tried that did *not* help are in
-[`docs/REPORT.md`](docs/REPORT.md) and [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md). Raw receipts
-are in [`results/`](results).
+Full paired statistics, confidence intervals, raw receipts, and negative ablations (including why an early hidden-state LoopCD variant did not hold up once length caps were controlled) live in [`docs/REPORT.md`](docs/REPORT.md), [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), and [`results/`](results).
 
 ## Branches
 
-`main` is the verified default, built on Cortheon v2.4.0. `cortheon-v2.6.0` ports the same layer to upstream Cortheon
-v2.6.0. In our head-to-head it scored 79/130 vs 86/130 for `main` (p = 0.09), so it is not the default.
+- **`main`** *(default)* — verified stack built on Cortheon v2.4.0 (`86/130` in D4 head-to-head).
+- **`cortheon-v2.6.0`** — upstream Cortheon v2.6.0 port (`79/130` vs `86/130`, `p = 0.09` on single GPU where stricter gating routes more `lcb_hard` items direct).
 
 ## Repository layout
 
-- [`flash_forge/`](flash_forge) and [`cortheon/`](cortheon): the Cortheon runtime: routing, hardware gating, stray
-  rescue, sandboxed verification, proxy and CLI.
-- [`patches/`](patches/README.md): the TensorFold patch stack.
-- [`scripts/`](scripts): the evaluation runners, plus `analyze_loopcd_cortheon.py`, which rebuilds
-  `docs/REPORT.md` from the receipts.
-- [`results/`](results): raw JSON/JSONL receipts behind every number above.
-- [`tests/`](tests): unit tests (`pytest -q`).
+- [`flash_forge/`](flash_forge) & [`cortheon/`](cortheon): Gated Cortheon routing, hardware gating, stray rescue, sandboxed execution (`SECURITY.md`), proxy, and CLI.
+- [`patches/`](patches/README.md): Unified CUDA/TensorFold SM-aware + Patch 0050 series (`tensorfold-v5-sm-aware/`).
+- [`scripts/`](scripts): Paired evaluation runners and `analyze_loopcd_cortheon.py` (rebuilds `docs/REPORT.md` from receipts).
+- [`results/`](results): Raw JSON/JSONL receipts behind every table.
+- [`tests/`](tests): Unit and sandbox security tests (`pytest -q`).
+
+---
 
 ## License and credits
 
-MIT License, see [`LICENSE`](LICENSE).
-- The orchestration layer is derived from [ashhart/Cortheon](https://github.com/ashhart/Cortheon). The engine
-  patches target our fork of [ashhart/TensorFold](https://github.com/ashhart/TensorFold).
-- Patch 0050 (`TF_INKLING2_STRAY_CALLS`) was contributed by professorpalmer
-  ([@CaryPalmerr](https://x.com/CaryPalmerr)).
-- LoopCD is from *Decoding Looped Transformers Better for (Almost) Free*
-  ([arXiv 2610.02185](https://arxiv.org/abs/2610.02185)).
-- Inkling 2 Mini is by Thinking Machines.
+MIT License — see [`LICENSE`](LICENSE).
+
+- **Concept:** Combining LoopCD + Cortheon was inspired by **Roberto** ([`@robertosantosx2`](https://x.com/robertosantosx2) on X).
+- **Cortheon & TensorFold:** Built by **Ash Hart** ([`ashhart`](https://github.com/ashhart) on GitHub · [`@ashxhart`](https://x.com/ashxhart) on X) — upstream [`ashhart/Cortheon`](https://github.com/ashhart/Cortheon) and [`ashhart/TensorFold`](https://github.com/ashhart/TensorFold).
+- **Patch 0050 & Spark TensorFold stack:** Patch 0050 (`TF_INKLING2_STRAY_CALLS`) contributed by **professorpalmer** ([`@CaryPalmerr`](https://x.com/CaryPalmerr) on X) alongside patches adapted from **[MiaAI-Lab](https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold)** ([`@MiaAI_lab`](https://x.com/MiaAI_lab) on X).
+- **LoopCD:** *Decoding Looped Transformers Better for (Almost) Free* — Liu et al. ([arXiv:2610.02185](https://arxiv.org/abs/2610.02185)).
+- **Model & Drafter:** [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) by Thinking Machines; [DFlash2](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2) by Inco AI; EXL3 quants at [`Maxrio/Inkling-2-Mini-exl3`](https://huggingface.co/Maxrio/Inkling-2-Mini-exl3).
