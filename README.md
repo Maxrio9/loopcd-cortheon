@@ -1,6 +1,6 @@
 # LoopCD-Cortheon (`cortheon-v2.6.0` Port Branch)
 
-> **Branch note:** This branch (`cortheon-v2.6.0`) ports our hardware-gated Cortheon layer (`hardware.py`, `stray_rescue.py`, `router.py`, `code_hc2` TIR escalation) onto upstream [`ashhart/Cortheon v2.6.0`](https://github.com/ashhart/Cortheon) (`CodeForge v9` polyglot compiler/sanitizer gate + Python static hygiene + smart brute-fuzz, `ReasonForge v5`, `Cortheon Evolve v2`, `llama.cpp` `reasoning_budget_tokens`, loopback proxy bypass, `mode="fast"` `verified=False`). Section 5 (Desktop Phase D4: `v2.6.0` head-to-head vs verified `v2.4.0` on `main`) is staged and will populate after D4 finishes.
+> **Branch note:** This branch (`cortheon-v2.6.0`) ports our hardware-gated Cortheon layer (`hardware.py`, `stray_rescue.py`, `router.py`, `code_hc2` TIR escalation) onto upstream [`ashhart/Cortheon v2.6.0`](https://github.com/ashhart/Cortheon) (`CodeForge v9`, `ReasonForge v5`, `Cortheon Evolve v2`, `llama.cpp` `reasoning_budget_tokens`, loopback proxy bypass, `mode="fast"` `verified=False`). Phase D4 head-to-head receipts against `v2.4.0` (`main`) are now recorded below (`79/130` vs `86/130`: exact item-for-item tie on math `28/30 AIME`, `22/30 HMMT` at `0.912x` wall; `main` remains recommended default for single-GPU Python/math).
 
 Validated local-reasoning and agentic execution stack combining **adaptive `LoopCD-Logits`**, **Patch 0050 (`TF_INKLING2_STRAY_CALLS`)** stray tool-call rescue inside TensorFold, and **hardware-gated Cortheon (`flash_forge`)** for `thinkingmachines/Inkling-2-Mini` (EXL3 4.0bpw & ModelOpt NVFP4).
 
@@ -28,10 +28,15 @@ Pairing **Gated Cortheon** with **`LoopCD-Logits = 0.5`** improves overall accur
 | `cortheon_gated_base` | `21/60` (`129.3s`) | `26/30` (`26.3s`) | `22/30` (`39.3s`) | `34/60` (`29.3s`) | `40/60` (`18.0s`) | `39/40` (`1.4s`) | `45/46` (`0.6s`) | `8/10` (`49.5s`) | `235/336 (69.9%)` |
 | **`cortheon_gated_loopcd`** | **`27/60`** (`158.4s`) | **`28/30`** (`30.9s`) | **`22/30`** (`32.4s`) | **`38/60`** (`28.8s`) | `38/60` (`19.8s`) | `38/40` (`1.9s`) | **`45/46`** (`0.7s`) | **`9/10`** (`50.1s`) | **`245/336 (72.9%)`** |
 
-### 3. `open_ended` `16384`-Token Plain Control & D3 Hill-Climb (`hc_tight_fast`)
+### 3. `open_ended` `16384`-Token Control, D3 Hill-Climb (`4` Arms), & D4 `Cortheon v2.6.0` Head-to-Head
 - At `max_tokens=16384`, `plain_base_16k` scored **`4/10` (`80.2s`)** and `plain_loopcd_16k` scored **`7/10` (`81.7s`)** vs **`cortheon_gated_loopcd` `9/10` (`50.1s`)** (`0.687x` wall time, `0.824x` tokens vs `plain_loopcd_16k`).
-- In D3 config hill-climbing, `hc_tight_fast` (`num_streams=3, code_hc2=True, reason_deep_escalate_budget=10000`) achieved **`28/60 (46.7%)`** on `lcb_hard` and `85/130 (65.4%)` overall across D3 suites in `0.876x` wall time (`0.905x` tokens) vs `cortheon_gated_loopcd`.
-- See [`docs/REPORT.md`](docs/REPORT.md) for all paired CIs and Stage-3 Patch 0050 gates (`6/6` token-SHA identical A/B rescues) and [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md) for negative ablations (including why `code_hc2=False` drops `lcb_hard` to `23/60`).
+- **Desktop D3 Hill-Climb (all 4 arms `DONE`, `n=130` vs `cortheon_gated_loopcd` `86/130`):**
+  - `hc_tight_fast` (`num_streams=3, code_hc2=True, reason_deep_escalate_budget=10000`): **`85/130 (65.4%)`** (`lcb_hard 28/60`, `aime26 26/30`, `hmmt_feb26 22/30`, `open_ended 9/10`) in **`0.876x` wall time** (`0.905x` tokens, `p=1.0000`).
+  - `hc_fast_first_gate`: `82/130 (63.1%)` with a new D3 high **`29/60 (48.3%)` on `lcb_hard`** (`0.876x` wall time, `p=0.3438`).
+  - `hc_v4_c4_parallel` (`code_hc2=False`): `79/130 (60.8%, p=0.0923)` — drops `lcb_hard` to `23/60`.
+  - `hc_loopcd_035` (`LoopCD=0.35`): `78/130 (60.0%, p=0.0768)` — confirms `LoopCD=0.5` beats `0.35` (`25/60 lcb_hard`, `7/10 open_ended`).
+- **Desktop D4 `Cortheon v2.6.0` Head-to-Head (`v26_gated_loopcd` vs `v2.4.0` `86/130`):** **`79/130 (60.8%)`** (`p=0.0923`, `0.912x` wall time) — exact item-for-item tie on math (`aime26 28/30`, `hmmt_feb26 22/30`, `+0/−0`), `8/10` on `open_ended`, and `21/60` on `lcb_hard` (where single-GPU hardware gating routes `59/60` items to `mode=direct`, leaving `CodeForge v9` idle on single-GPU Python).
+- See [`docs/REPORT.md`](docs/REPORT.md) for all paired CIs and Stage-3 Patch 0050 gates (`6/6` token-SHA identical A/B rescues) and [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md) for curated negative ablations.
 
 ---
 
@@ -40,7 +45,7 @@ Pairing **Gated Cortheon** with **`LoopCD-Logits = 0.5`** improves overall accur
 - [`flash_forge/`](flash_forge) & [`cortheon/`](cortheon): Gated Cortheon orchestration engine (`hardware.py` scaling-curve parallelism gating, `stray_rescue.py`, `router.py` fast-path direct/reason/code routing, sandboxed TIR verification). Branch `cortheon-v2.6.0` ports this layer onto upstream `ashhart/Cortheon v2.6.0`.
 - [`patches/`](patches/README.md): Exported `git format-patch` stacks for TensorFold (`loopcd-logits/` 9-commit CUDA+server stack & `patch-0050-stray-calls/` `TF_INKLING2_STRAY_CALLS`).
 - [`scripts/`](scripts): Parameterized evaluation runners (`desktop_suite.py`, `cortheon_spark_hillclimb.py`, `stage3_gates_and_probe.py`, `spark_runner.py`) and paired-stats aggregator (`scripts/analyze_loopcd_cortheon.py`).
-- [`results/`](results): Raw validated JSONL/JSON receipts (`desktop_d1_agents/`, `desktop_d2_cortheon_4way/`, `desktop_d2_open_ended_16k/`, `desktop_d3_cortheon_hc/`, `spark_stage3_gates_probes/`, plus upstream Cortheon reference ledgers).
+- [`results/`](results): Raw validated JSONL/JSON receipts (`desktop_d1_agents/`, `desktop_d2_cortheon_4way/`, `desktop_d2_open_ended_16k/`, `desktop_d3_cortheon_hc/`, `desktop_d4_v26_ab/`, `spark_stage3_gates_probes/`, plus upstream Cortheon reference ledgers).
 - [`tests/`](tests): Unit tests covering Gated Cortheon routing, stray-call rescue, CodeForge, ReasonForge, and statistical parity.
 
 ## Quick Verification

@@ -35,15 +35,15 @@ To confirm this was not merely an `8192`-token truncation artifact, we ran dedic
 
 ---
 
-## 3. Dropping `code_hc2=True` (`hc_v4_c4_parallel`) Breaks Hard Coding Performance
+## 3. Dropping `code_hc2=True` (`hc_v4_c4_parallel`) or Lowering `LoopCD` to `0.35` Hurts Hard Tasks
 
-In Phase D3 hill-climbing (`results/desktop_d3_cortheon_hc/`), `hc_v4_c4_parallel` set `num_streams=4, code_hc2=False, deep=False` to test pure Wave-1 throughput:
+In Phase D3 hill-climbing (`results/desktop_d3_cortheon_hc/`, `n=130` completed per arm vs `cortheon_gated_loopcd` `86/130`):
 
-- `hc_v4_c4_parallel` scored **`23/60` (`38.3%`)** on `lcb_hard` vs **`27/60` (`45.0%`)** on `cortheon_gated_loopcd` and **`28/60` (`46.7%`)** on `hc_tight_fast` (`code_hc2=True, num_streams=3`).
-- Across the `123` common D3 items completed so far (`lcb_hard`, `aime26`, `hmmt_feb26`, partial `open_ended`), `hc_v4_c4_parallel` sits at `-5.7 pp` (`73/123` vs `80/123`, `p = 0.0923`) despite `aime26=28/30`.
-- Meanwhile `hc_tight_fast` matched accuracy (`85/130` vs `86/130`, `-0.8 pp`, `p = 1.0000`) while running faster (`0.876x` wall time, `0.905x` tokens, `0.924x` calls on jointly solved items) and hitting a new best **`28/60` (`46.7%`)** on `lcb_hard`.
+- **`hc_v4_c4_parallel`** (`num_streams=4, code_hc2=False, deep=False`) scored **`23/60` (`38.3%`)** on `lcb_hard` vs **`27/60` (`45.0%`)** on `cortheon_gated_loopcd`, **`28/60` (`46.7%`)** on `hc_tight_fast`, and **`29/60` (`48.3%`)** on `hc_fast_first_gate`. Overall: **`79/130 (60.8%)`** (`+3/−10`, `p = 0.0923`) despite `aime26=28/30`.
+- **`hc_loopcd_035`** (`LoopCD=0.35`) dropped further to **`78/130 (60.0%)`** (`+4/−12`, `p = 0.0768`: `lcb_hard 25/60`, `aime26 28/30`, `hmmt_feb26 18/30`, `open_ended 7/10`), confirming `LoopCD = 0.5` is the stronger operating point on EXL3 `4.0bpw`.
+- **`hc_tight_fast`** (`num_streams=3, code_hc2=True`) matched baseline accuracy (**`85/130 (65.4%)`** vs `86/130`, `p = 1.0000`) while cutting jointly solved wall time (`0.876x`), tokens (`0.905x`), and calls (`0.924x`).
 
-**Takeaway:** `code_hc2=True` (targeted second-wave self-critique / counterexample repair on coding tasks) is load-bearing; scaling parallel streams without it loses `-6.7` to `-8.3 pp` on LiveCodeBench-Hard.
+**Takeaway:** `code_hc2=True` (targeted second-wave self-critique / counterexample repair on coding tasks) and `LoopCD=0.5` are both load-bearing; scaling streams without `code_hc2` or backing `LoopCD` off to `0.35` loses `-5.4` to `-6.2 pp`.
 
 ---
 
@@ -63,3 +63,15 @@ Despite that lower raw per-token clock, **real task wall time drops wherever Loo
 - Desktop D1 multi-turn coding agents: **`0.829x` wall time**, **`0.711x` tokens**, **`0.846x` tool calls**, `+11.1 pp` pass rate (`16/36 -> 20/36`, `loop_triggers 3 -> 0`).
 - `hmmt_feb26` with `cortheon_gated_loopcd`: **`0.834x` wall time** (`32.4s` vs `42.5s`) and **`0.679x` tokens** while improving `56.7% -> 73.3%`.
 - `open_ended` with `cortheon_gated_loopcd` vs `plain_loopcd_16k`: **`0.687x` wall time** (`50.1s` vs `81.7s`) and **`9/10` vs `7/10`**.
+
+---
+
+## 6. Why Upstream `Cortheon v2.6.0` Tied Math but Did Not Improve Single-GPU Python (`79/130` vs `86/130`)
+
+In Desktop Phase D4 (`results/desktop_d4_v26_ab/`, head-to-head on identical EXL3 `4.0bpw` + `DFlash2` + `LoopCD=0.5` hardware):
+
+- **Math (`aime26` & `hmmt_feb26`):** `v26_gated_loopcd` tied `cortheon_gated_loopcd` (`v2.4.0`) **item-for-item (`+0/−0` on both)**: `aime26 = 28/30 (93.3%)` (`22.5s` median vs `30.9s`) and `hmmt_feb26 = 22/30 (73.3%)` (`31.8s` median vs `32.4s`), finishing `0.912x` faster overall across jointly solved items.
+- **Open-ended (`8/10` vs `9/10`):** `+0/−1` on identical routing (`4` `direct`, `6` `think`).
+- **Hard Python (`lcb_hard`: `21/60` vs `27/60`, `+3/−9`):** On a single RTX PRO 4500 GPU (`C=16` speedup below `code_speedup_threshold=1.50`), our hardware gate intentionally routes **`59/60` `lcb_hard` items to `mode=direct` (`hardware_policy_direct_code`)**. As a result, `v2.6.0`'s flagship `CodeForge v9` upgrades (compiler/sanitizer gate, Python static hygiene gate, and smart brute-fuzz) never execute on single-GPU Python, and the `21/60` vs `27/60` spread sits within stochastic single-shot sampling (`temp=1.0`; overall `79/130` vs `86/130`, `p = 0.0923`).
+
+**Takeaway:** Keep `v2.4.0` (`main`) for single-GPU Python + math stability, and use branch `cortheon-v2.6.0` when targeting polyglot C/C++20/Rust/Go/Fortran workflows, multi-GPU/`CodeForge v9` verification, `Cortheon Evolve v2`, or the Rust ReasonForge CLI.

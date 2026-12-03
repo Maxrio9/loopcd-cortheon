@@ -372,6 +372,18 @@ def render_report() -> tuple[str, dict[str, Any]]:
         lines.append("_Staged to run immediately after Phase D3 completes._\n")
     else:
         d4_arms = sorted({arm for arm, _ in d4})
+        lines.append("| Arm | Suite | Pass | Status | Med wall | Med tok |")
+        lines.append("|---|---|---:|---|---:|---:|")
+        for arm in d4_arms:
+            for s in D3_SUITES:
+                rs = d4.get((arm, s), [])
+                if not rs:
+                    continue
+                exp = D3_EXPECTED[s]
+                sm = summarize_rows(rs)
+                status = "DONE" if sm["n"] >= exp else f"PARTIAL ({sm['n']}/{exp})"
+                lines.append(f"| `{arm}` | `{s}` | {sm['ok']}/{sm['n']} ({sm['pct']:.1f}%) | {status} | {sm['med_wall']:.1f}s | {sm['med_tok']:.0f} |")
+        lines.append("")
         lines.extend(render_pair_header())
         for arm in d4_arms:
             res = pair_records(
