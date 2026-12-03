@@ -1,0 +1,172 @@
+From 0d53e7571e6b97987d4fc8d92f4da6ea7c2c35f0 Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 16:00:01 +0100
+Subject: [PATCH 8/9] inkling2 cuda: batch LoopCD reference and final LM head
+
+---
+ zig/src/families/inkling2/cuda_capacity.zig |  2 +-
+ zig/src/families/inkling2/loop_engine.zig   | 12 ++++++-----
+ zig/src/families/inkling2/loop_logits.zig   | 15 +++++++++-----
+ zig/src/families/inkling2/loop_round.zig    | 22 +++++++++++++++++----
+ 4 files changed, 36 insertions(+), 15 deletions(-)
+
+diff --git a/zig/src/families/inkling2/cuda_capacity.zig b/zig/src/families/inkling2/cuda_capacity.zig
+index 3963d35dd..31a90b6b8 100644
+--- a/zig/src/families/inkling2/cuda_capacity.zig
++++ b/zig/src/families/inkling2/cuda_capacity.zig
+@@ -133,7 +133,7 @@ pub const Checkpoint = struct {
+         const draft_scratch = if (ds) draft.Drafter.scratchBytes(context, rows_per_pass) else if (df) dflash.scratchBytes(rows_per_pass) else 0;
+         const prepared_head: u64 = if (drafted) ck.draft_prepared_head orelse
+             (if (ds) draft_weights.prepared_head_bytes else 0) else 0;
+-        const guidance = if (guided) @import("loop_logits.zig").bytes(ck.text.unpadded_vocab, skip_thinking) else 0;
++        const guidance = if (guided) @import("loop_logits.zig").bytes(ck.text.unpadded_vocab, ck.text.hidden, skip_thinking) else 0;
+         return .{
+             .target_weights = ck.target_arena,
+             .vision_weights = if (ck.vision != null) ck.vision_weights else null,
+diff --git a/zig/src/families/inkling2/loop_engine.zig b/zig/src/families/inkling2/loop_engine.zig
+index 9f0acf101..ba0bfb0f1 100644
+--- a/zig/src/families/inkling2/loop_engine.zig
++++ b/zig/src/families/inkling2/loop_engine.zig
+@@ -192,11 +192,13 @@ pub const Model = struct {
+         errdefer m.deinitBuffers();
+         if (count > 0) m.pages = try pages.Pages.init(gpa, d, count, layout.global_bytes_per_token);
+         errdefer if (m.pages) |*p| p.deinit();
++        m.loopcd.weight = logits_weight;
+         try m.initScratch();
+         if (logits_weight != 0) {
+             m.loopcd = .{
+                 .weight = logits_weight,
+-                .reference = try m.alloc(round_rows * w.c.text.unpadded_vocab * 4),
++                .reference = m.s.logits + @as(u64, round_rows) * w.c.text.unpadded_vocab * 4,
++                .pair_hidden = try m.alloc(2 * round_rows * @as(usize, w.c.text.hidden) * 2),
+                 .row_params = try m.alloc(round_rows * 2 * @sizeOf(f32)),
+                 .skip_rows = if (skip_thinking) try m.alloc(round_rows) else 0,
+             };
+@@ -222,7 +224,7 @@ pub const Model = struct {
+             .modelopt => null,
+             .exl3 => |e| e.layer,
+         };
+-        m.s = try scratchAlloc(m, m.w.c.text, m.context, m.promptRows(), expert, m.pages != null);
++        m.s = try scratchAlloc(m, m.w.c.text, m.context, m.promptRows(), expert, m.pages != null, m.loopcd.weight != 0);
+     }
+ 
+     pub fn planScratch(c: config.Text, context: usize, expert: ?cuda.exl3_experts.Layer) !usize {
+@@ -238,11 +240,11 @@ pub const Model = struct {
+             }
+         };
+         var counter: Counter = .{};
+-        _ = try scratchAlloc(&counter, c, context, loop.promptRows(expert != null), expert, paged);
++        _ = try scratchAlloc(&counter, c, context, loop.promptRows(expert != null), expert, paged, false);
+         return counter.bytes;
+     }
+ 
+-    fn scratchAlloc(buffers: anytype, c: config.Text, context: usize, rows: usize, expert: ?cuda.exl3_experts.Layer, paged: bool) !Scratch {
++    fn scratchAlloc(buffers: anytype, c: config.Text, context: usize, rows: usize, expert: ?cuda.exl3_experts.Layer, paged: bool, guided: bool) !Scratch {
+         const h: usize = c.hidden;
+         const q: usize = @as(usize, c.global.q) * c.global.dim;
+         const kv: usize = @as(usize, c.local.kv) * c.local.dim;
+@@ -297,7 +299,7 @@ pub const Model = struct {
+             .moe_scratch = expert_scratch,
+             .exl3_scratch = if (expert) |e| try cuda.exl3_experts.scratch(expert_scratch, e, rows, c.topk) else null,
+             .hidden = try buffers.alloc(rows * h * 2),
+-            .logits = try buffers.alloc(round_rows * c.unpadded_vocab * 4),
++            .logits = try buffers.alloc((if (guided) @as(usize, 2) else 1) * round_rows * c.unpadded_vocab * 4),
+         };
+         for (0..ops.max_blocks) |i| scratch.blocks[i] = try buffers.alloc(rows * h * 2);
+         return scratch;
+diff --git a/zig/src/families/inkling2/loop_logits.zig b/zig/src/families/inkling2/loop_logits.zig
+index 6240c9f24..17ec482f0 100644
+--- a/zig/src/families/inkling2/loop_logits.zig
++++ b/zig/src/families/inkling2/loop_logits.zig
+@@ -9,13 +9,18 @@ const threads = 256;
+ pub const Guidance = struct {
+     weight: f32 = 0,
+     reference: u64 = 0,
++    pair_hidden: u64 = 0,
+     skip_rows: u64 = 0,
+     row_params: u64 = 0,
+ 
+     pub fn apply(g: Guidance, k: *const engine.Kernels, s: cuda.Stream, dst: u64, rows: usize, vocab: u32) !void {
++        return g.applyRef(k, s, dst, g.reference, rows, vocab);
++    }
++
++    pub fn applyRef(g: Guidance, k: *const engine.Kernels, s: cuda.Stream, dst: u64, reference: u64, rows: usize, vocab: u32) !void {
+         var args: cuda.Args = .{};
+         args.add(dst);
+-        args.add(g.reference);
++        args.add(reference);
+         args.add(g.skip_rows);
+         args.add(g.row_params);
+         args.add(vocab);
+@@ -25,7 +30,7 @@ pub const Guidance = struct {
+ 
+         args = .{};
+         args.add(dst);
+-        args.add(g.reference);
++        args.add(reference);
+         args.add(g.row_params);
+         args.add(vocab);
+         args.add(@min(vocab, first_control));
+@@ -36,9 +41,9 @@ pub const Guidance = struct {
+     }
+ };
+ 
+-pub fn bytes(vocab: u32, skip_thinking: bool) usize {
+-    return engine.round_rows * @as(usize, vocab) * 4 + engine.round_rows * 2 * @sizeOf(f32) +
+-        if (skip_thinking) @as(usize, 256) else 0;
++pub fn bytes(vocab: u32, hidden: u32, skip_thinking: bool) usize {
++    return engine.round_rows * @as(usize, vocab) * 4 + 2 * engine.round_rows * @as(usize, hidden) * 2 +
++        engine.round_rows * 2 * @sizeOf(f32) + if (skip_thinking) @as(usize, 256) else 0;
+ }
+ 
+ pub fn thinkingAfter(before: bool, tokens: []const u32) bool {
+diff --git a/zig/src/families/inkling2/loop_round.zig b/zig/src/families/inkling2/loop_round.zig
+index 789e4e1ef..1ebc58523 100644
+--- a/zig/src/families/inkling2/loop_round.zig
++++ b/zig/src/families/inkling2/loop_round.zig
+@@ -120,6 +120,9 @@ pub fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, h
+         shape.skip_ref_head = all_thinking;
+         if (!all_thinking) try m.upload(s, m.loopcd.skip_rows, flags[head0..][0..heads]);
+     }
++    if (m.loopcd.weight != 0 and heads > 0) {
++        m.loopcd.reference = m.s.logits + @as(u64, heads) * c.unpadded_vocab * 4;
++    }
+     try m.upload(s, m.s.ids, std.mem.sliceAsBytes(ids[0..shape.rows]));
+     try m.upload(s, m.s.pos, std.mem.sliceAsBytes(pos[0..shape.rows]));
+     try m.upload(s, m.s.seg_of, std.mem.sliceAsBytes(seg_of[0..shape.rows]));
+@@ -353,7 +356,8 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+             try m.copy(s, m.loopcd_first_partial, partial, rows * h * 2);
+         }
+         if (reference and visit.layer + 1 == c.layers and shape.heads > 0 and !shape.skip_ref_head) {
+-            try readout(m, k, s, shape, m.s.blocks[0..n_blocks], partial, null, m.loopcd.reference);
++            try ops.mix(&k.glue, s, m.mixArgs(m.s.blocks[0..n_blocks], partial, m.w.output_query, .{ m.w.norm, m.w.norm, m.w.norm }, m.s.hidden, 1, true, shape.rows));
++            try m.copy(s, m.loopcd.pair_hidden + @as(u64, shape.heads) * h * 2, m.s.hidden + shape.head0 * h * 2, shape.heads * h * 2);
+         }
+         if (visit.pass > 0 and visit.pass < lp.passes and visit.layer + 1 == lp.core_end) {
+             try m.copy(s, m.s.bank0, m.s.blocks[n_blocks - 1], rows * h * 2);
+@@ -361,9 +365,19 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+         }
+     }
+ 
+-    try readout(m, k, s, shape, m.s.blocks[0..n_blocks], partial, taps, m.s.logits);
+-    if (m.loopcd.weight != 0 and shape.heads > 0 and !shape.skip_ref_head)
+-        try m.loopcd.apply(k, s, m.s.logits, shape.heads, c.unpadded_vocab);
++    if (m.loopcd.weight != 0 and shape.heads > 0 and !shape.skip_ref_head) {
++        try ops.mix(&k.glue, s, m.mixArgs(m.s.blocks[0..n_blocks], partial, m.w.output_query, .{ m.w.norm, m.w.norm, m.w.norm }, m.s.hidden, 1, true, shape.rows));
++        if (taps) |t| try @import("dspark_ops.zig").tap(t.function, s, m.s.hidden, t.buffer, shape.rows, h, 3);
++        try m.copy(s, m.loopcd.pair_hidden, m.s.hidden + shape.head0 * h * 2, shape.heads * h * 2);
++        const ref_logits = m.s.logits + @as(u64, shape.heads) * c.unpadded_vocab * 4;
++        const total_vocab_elems = 2 * shape.heads * c.unpadded_vocab;
++        try ops.rowdot(&k.glue, s, m.loopcd.pair_hidden, m.w.unembed, m.s.logits, 2 * shape.heads, c.unpadded_vocab, h, false, false);
++        try loop_math.roundBf16(&k.loop, s, m.s.logits, m.s.logits, total_vocab_elems);
++        try ops.softcap(&k.glue, s, m.s.logits, total_vocab_elems, c.logit_cap);
++        try m.loopcd.applyRef(k, s, m.s.logits, ref_logits, shape.heads, c.unpadded_vocab);
++    } else {
++        try readout(m, k, s, shape, m.s.blocks[0..n_blocks], partial, taps, m.s.logits);
++    }
+ }
+ 
+ fn readout(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, blocks: []const u64, partial: u64, taps: @FieldType(Model, "taps"), dst: u64) !void {
+-- 
+2.56.1
+

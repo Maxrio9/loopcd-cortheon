@@ -1,0 +1,78 @@
+From 37da7a46ddc673beadbd39a0843e8673749f69dd Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 15:39:13 +0100
+Subject: [PATCH 7/9] inkling2 cuda: skip reference readout and LoopCD kernels
+ on all-thinking rounds
+
+---
+ zig/src/families/inkling2/loop_round.zig | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/zig/src/families/inkling2/loop_round.zig b/zig/src/families/inkling2/loop_round.zig
+index 52995fd03..789e4e1ef 100644
+--- a/zig/src/families/inkling2/loop_round.zig
++++ b/zig/src/families/inkling2/loop_round.zig
+@@ -43,6 +43,7 @@ pub const Shape = struct {
+     taps: bool,
+     decode: bool = false,
+     lazy: bool = false,
++    skip_ref_head: bool = false,
+ };
+ 
+ fn tileOffset(count: usize, i: usize, kind: usize) usize {
+@@ -81,7 +82,7 @@ fn shapeFor(chains: []const Chain, head0: usize, heads: usize, taps: bool, conte
+ pub fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, taps: bool) !Shape {
+     const c = m.w.c.text;
+     const groups = [2]u32{ c.local.q / c.local.kv, c.global.q / c.global.kv };
+-    const shape = try shapeFor(chains, head0, heads, taps, m.context, m.n_slots, m.promptRows(), groups);
++    var shape = try shapeFor(chains, head0, heads, taps, m.context, m.n_slots, m.promptRows(), groups);
+     var ids: [prompt_rows]i32 = undefined;
+     var pos: [prompt_rows]i32 = undefined;
+     const seg_of: [prompt_rows]i32 = @splat(0);
+@@ -109,7 +110,15 @@ pub fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, h
+                 flag.* = @intFromBool(thinking);
+             }
+         }
+-        try m.upload(s, m.loopcd.skip_rows, flags[head0..][0..heads]);
++        var all_thinking = true;
++        for (flags[head0..][0..heads]) |f| {
++            if (f == 0) {
++                all_thinking = false;
++                break;
++            }
++        }
++        shape.skip_ref_head = all_thinking;
++        if (!all_thinking) try m.upload(s, m.loopcd.skip_rows, flags[head0..][0..heads]);
+     }
+     try m.upload(s, m.s.ids, std.mem.sliceAsBytes(ids[0..shape.rows]));
+     try m.upload(s, m.s.pos, std.mem.sliceAsBytes(pos[0..shape.rows]));
+@@ -130,7 +139,7 @@ pub fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, h
+ pub fn prepareDecode(m: *Model, s: cuda.Stream, chains: []const Chain, heads: usize, taps: bool, lazy: bool) !Shape {
+     var shape = try prepare(m, s, chains, 0, heads, taps);
+     shape.decode = true;
+-    shape.lazy = lazy and m.loopcd.weight == 0 and m.lazy_head != null and heads <= @import("loop_lazy_head.zig").max_rows;
++    shape.lazy = lazy and (m.loopcd.weight == 0 or shape.skip_ref_head) and m.lazy_head != null and heads <= @import("loop_lazy_head.zig").max_rows;
+     return shape;
+ }
+ 
+@@ -343,7 +352,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+             try m.copy(s, m.loopcd_first_block, m.s.blocks[n_blocks - 1], rows * h * 2);
+             try m.copy(s, m.loopcd_first_partial, partial, rows * h * 2);
+         }
+-        if (reference and visit.layer + 1 == c.layers and shape.heads > 0) {
++        if (reference and visit.layer + 1 == c.layers and shape.heads > 0 and !shape.skip_ref_head) {
+             try readout(m, k, s, shape, m.s.blocks[0..n_blocks], partial, null, m.loopcd.reference);
+         }
+         if (visit.pass > 0 and visit.pass < lp.passes and visit.layer + 1 == lp.core_end) {
+@@ -353,7 +362,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+     }
+ 
+     try readout(m, k, s, shape, m.s.blocks[0..n_blocks], partial, taps, m.s.logits);
+-    if (m.loopcd.weight != 0 and shape.heads > 0)
++    if (m.loopcd.weight != 0 and shape.heads > 0 and !shape.skip_ref_head)
+         try m.loopcd.apply(k, s, m.s.logits, shape.heads, c.unpadded_vocab);
+ }
+ 
+-- 
+2.56.1
+

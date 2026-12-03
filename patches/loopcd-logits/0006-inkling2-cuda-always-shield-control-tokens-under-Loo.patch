@@ -1,0 +1,40 @@
+From 5a1c865f2f9e587a62f59d0e97ebac178f97025c Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 15:30:48 +0100
+Subject: [PATCH 6/9] inkling2 cuda: always shield control tokens under
+ LoopCD-Logits
+
+---
+ zig/kernels/cuda/inkling2/loop_math.cu    | 2 +-
+ zig/src/families/inkling2/loop_logits.zig | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/zig/kernels/cuda/inkling2/loop_math.cu b/zig/kernels/cuda/inkling2/loop_math.cu
+index 877ebb5a3..47c38b57b 100644
+--- a/zig/kernels/cuda/inkling2/loop_math.cu
++++ b/zig/kernels/cuda/inkling2/loop_math.cu
+@@ -493,7 +493,7 @@ extern "C" __global__ void tf_ink2_loop_logit_params(const float* final, const f
+     const float margin = (1.0f - expf(second - first)) / mass[0];
+     const float weight = max_weight * fmaxf(0.0f, 1.0f - margin);
+     float offset = 0;
+-    if (thinking && ordinary < vocab && weight != 0) {
++    if (ordinary < vocab && weight != 0) {
+         // Match the unguided ordinary-token mass to preserve each control token's probability.
+         float peak = neg_inf;
+         for (int i = threadIdx.x; i < ordinary; i += blockDim.x)
+diff --git a/zig/src/families/inkling2/loop_logits.zig b/zig/src/families/inkling2/loop_logits.zig
+index 805f9f9ba..6240c9f24 100644
+--- a/zig/src/families/inkling2/loop_logits.zig
++++ b/zig/src/families/inkling2/loop_logits.zig
+@@ -28,7 +28,7 @@ pub const Guidance = struct {
+         args.add(g.reference);
+         args.add(g.row_params);
+         args.add(vocab);
+-        args.add(if (g.skip_rows != 0) @min(vocab, first_control) else vocab);
++        args.add(@min(vocab, first_control));
+         try cuda.launch.launch(k.loop.logit_apply_fn, .{
+             .grid = .{ .x = (vocab + threads - 1) / threads, .y = @intCast(rows) },
+             .block = .{ .x = threads },
+-- 
+2.56.1
+

@@ -1,0 +1,103 @@
+{
+  "tag": "spark2",
+  "model_dir": "inkling-2-mini-exl3-4.0bpw",
+  "probes_total": 18,
+  "stray_hits": 8,
+  "runnable_on_count": 16,
+  "ab_comparisons": [
+    {
+      "probe": "appworld_amazon_explore",
+      "seed": 101,
+      "token_sha_identical": true,
+      "on_rescued": 2,
+      "off_rescued": 0,
+      "off_rejected": 0,
+      "on_runnable": true,
+      "off_runnable": false
+    },
+    {
+      "probe": "appworld_amazon_explore",
+      "seed": 303,
+      "token_sha_identical": true,
+      "on_rescued": 1,
+      "off_rescued": 0,
+      "off_rejected": 0,
+      "on_runnable": true,
+      "off_runnable": false
+    },
+    {
+      "probe": "appworld_spotify_playlist",
+      "seed": 101,
+      "token_sha_identical": true,
+      "on_rescued": 1,
+      "off_rescued": 0,
+      "off_rejected": 0,
+      "on_runnable": true,
+      "off_runnable": false
+    },
+    {
+      "probe": "appworld_spotify_playlist",
+      "seed": 202,
+      "token_sha_identical": true,
+      "on_rescued": 2,
+      "off_rescued": 0,
+      "off_rejected": 0,
+      "on_runnable": true,
+      "off_runnable": false
+    },
+    {
+      "probe": "appworld_spotify_playlist",
+      "seed": 303,
+      "token_sha_identical": true,
+      "on_rescued": 2,
+      "off_rescued": 0,
+      "off_rejected": 0,
+      "on_runnable": true,
+      "off_runnable": false
+    },
+    {
+      "probe": "appworld_venmo_split",
+      "seed": 101,
+      "token_sha_identical": true,
+      "on_rescued": 1,
+      "off_rescued": 0,
+      "off_rejected": 0,
+      "on_runnable": true,
+      "off_runnable": false
+    }
+  ],
+  "parity": {
+    "tool_auto_calls": 1,
+    "tool_auto_rescued": 0,
+    "tool_none_rescued": 0,
+    "plain_answer": "391",
+    "plain_stream_matches": true,
+    "plain_off_matches": true
+  },
+  "cortheon_e2e": [
+    {
+      "name": "factual_direct",
+      "mode": "direct",
+      "verified": false,
+      "wall_s": 0.67,
+      "extracted_code_valid": false,
+      "rescued_stray_calls": 0
+    },
+    {
+      "name": "code_algo",
+      "mode": "direct",
+      "verified": false,
+      "wall_s": 7.49,
+      "extracted_code_valid": true,
+      "rescued_stray_calls": 0
+    },
+    {
+      "name": "repl_no_tools",
+      "mode": "direct",
+      "verified": false,
+      "wall_s": 4.27,
+      "extracted_code_valid": true,
+      "rescued_stray_calls": 0
+    }
+  ]
+}

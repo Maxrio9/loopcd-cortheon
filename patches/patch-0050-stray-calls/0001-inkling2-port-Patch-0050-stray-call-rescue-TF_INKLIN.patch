@@ -1,0 +1,1064 @@
+From 27c01422dc00c5d48379c8d09bab26ccc9d5339f Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 18:33:32 +0100
+Subject: [PATCH] inkling2: port Patch 0050 stray-call rescue
+ (TF_INKLING2_STRAY_CALLS)
+
+Port stray-call rescue from MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold (Patch 0050, contributed by @CaryPalmerr / professorpalmer) onto the token-ID Inkling 2 parser.
+---
+ zig/src/platform/environment.zig       |   2 +
+ zig/src/platform/environment_test.zig  |   4 +
+ zig/src/server/chat.zig                |  14 +-
+ zig/src/server/chat_generation.zig     |   4 +
+ zig/src/server/chat_inkling2.zig       |  16 +-
+ zig/src/server/cli.zig                 |   2 +-
+ zig/src/server/inkling2_chat_test.zig  |  43 +++-
+ zig/src/server/inkling2_reply.zig      | 116 +++++++++-
+ zig/src/server/inkling2_reply_test.zig | 191 ++++++++++++++++
+ zig/src/server/inkling2_stray.zig      | 304 +++++++++++++++++++++++++
+ zig/src/server/native_reply.zig        |   1 +
+ zig/src/server/openai.zig              |   2 +
+ zig/src/server/prompt.zig              |   8 +-
+ zig/src/server/root.zig                |   1 +
+ 14 files changed, 691 insertions(+), 17 deletions(-)
+ create mode 100644 zig/src/server/inkling2_stray.zig
+
+diff --git a/zig/src/platform/environment.zig b/zig/src/platform/environment.zig
+index de59ba346..21edc2b79 100644
+--- a/zig/src/platform/environment.zig
++++ b/zig/src/platform/environment.zig
+@@ -38,6 +38,8 @@ pub fn isReal(kind: Kind) bool {
+ }
+ pub const rules = [_]Rule{
+     .{ .name = "TF_TOOL_CALL_GUARD", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
++    .{ .name = "TF_INKLING2_STRAY_CALLS", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 1; rescue Inkling 2 stray tool-call blocks on requests with no tools)" },
++    .{ .name = "TF_INKLING2_IMPLICIT_CODE_TOOL", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; render one generic python tool into Inkling 2 no-tools prompts)" },
+     .{ .name = "TF_REASONING_FIELD", .scope = .common, .kind = .word, .words = &.{ "reasoning_content", "reasoning", "both" }, .forms = "reasoning_content, reasoning or both (default reasoning_content)" },
+     .{ .name = "TF_INKLING2_EXL3_GM_WIDE", .scope = .cuda, .kind = .toggle, .forms = "use wider Mini EXL3 MXFP8 expert tiles (default on sm_120 and sm_121)" },
+     .{ .name = "TF_INKLING2_PREFILL_BALANCE", .scope = .cuda, .kind = .toggle, .forms = "balance Mini EXL3 prompt passes between cache marks" },
+diff --git a/zig/src/platform/environment_test.zig b/zig/src/platform/environment_test.zig
+index f12aa5ae4..a1db13f47 100644
+--- a/zig/src/platform/environment_test.zig
++++ b/zig/src/platform/environment_test.zig
+@@ -38,6 +38,10 @@ const Case = struct { name: []const u8, raw: []const u8, n: u64 };
+ const valid = [_]Case{
+     .{ .name = "TF_TOOL_CALL_GUARD", .raw = "0", .n = 0 },
+     .{ .name = "TF_TOOL_CALL_GUARD", .raw = "1", .n = 1 },
++    .{ .name = "TF_INKLING2_STRAY_CALLS", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_STRAY_CALLS", .raw = "1", .n = 1 },
++    .{ .name = "TF_INKLING2_IMPLICIT_CODE_TOOL", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_IMPLICIT_CODE_TOOL", .raw = "1", .n = 1 },
+     .{ .name = "TF_REASONING_FIELD", .raw = "reasoning_content", .n = 0 },
+     .{ .name = "TF_REASONING_FIELD", .raw = "reasoning", .n = 1 },
+     .{ .name = "TF_REASONING_FIELD", .raw = "both", .n = 2 },
+diff --git a/zig/src/server/chat.zig b/zig/src/server/chat.zig
+index c0f9e779e..6b5a3c528 100644
+--- a/zig/src/server/chat.zig
++++ b/zig/src/server/chat.zig
+@@ -34,6 +34,11 @@ pub const Input = struct {
+     own: bool = false,
+     messages: Value = .{ .array = &.{} },
+     tools: []const Value = &.{},
++    /// Tools the prompt shows but the reply is not read against (TF_INKLING2_IMPLICIT_CODE_TOOL, patch 0050): used
++    /// only when `tools` is empty, so a call to them stays a stray block that inkling2_stray.zig renders as content.
++    prompt_tools: []const Value = &.{},
++    /// The request sent a non-empty tools list: its tool-call blocks are read as calls or dropped as written (patch 0050).
++    tools_declared: bool = false,
+     prompt: ?Prompt = null,
+     max_tokens: ?i64 = null,
+     temperature: f64 = 0,
+@@ -61,6 +66,11 @@ pub const Input = struct {
+     fill_room: bool = false,
+     /// ``"execution_witness": true``: the reply binds the witness, its prompt, resolved request and tokens.
+     execution_witness: bool = false,
++
++    /// The tools the prompt renders: the request's own, else `prompt_tools`.
++    pub fn shownTools(i: Input) []const Value {
++        return if (i.tools.len == 0 and i.prompt_tools.len > 0) i.prompt_tools else i.tools;
++    }
+ };
+ 
+ /// A streamed piece: content text (a string) or a delta object (reasoning or tool calls).
+@@ -190,7 +200,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
+         if (input.max_tokens != null and limit > room) return cx.fail(.context_length, "{s} {d} tokens, but the rendered prompt has {d} tokens and requests {d} reply tokens, which exceeds the context window. Reduce the prompt to at most {d} prompt tokens or request at most {d} reply tokens, including chat template and thinking tokens.", .{ errors.context_limit, window, n, limit, @max(0, window - limit), room });
+         limit = if (input.fill_room) room else @min(limit, room);
+     }
+-    const system_len: usize = if (input.prompt != null) 0 else prompt_mod.systemPrefixLen(srv, cx, input.messages, input.tools, rendered.ids, thinking, effort);
++    const system_len: usize = if (input.prompt != null) 0 else prompt_mod.systemPrefixLen(srv, cx, input.messages, input.shownTools(), rendered.ids, thinking, effort);
+     var shared: std.ArrayList(u32) = .empty;
+     if (system_len > 0) for ([_]i64{ @as(i64, @intCast(system_len)) - 2048, @as(i64, @intCast(system_len)) - 512, @intCast(system_len) }) |cut| {
+         if (cut >= 512) try shared.append(a, @intCast(cut));
+@@ -298,7 +308,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
+     };
+     srv.release(preparing, null); // a background request waits only while a foreground one prepares
+     preparing = false;
+-    var gen: Generation = .{ .srv = srv, .a = a, .box = &box, .id = id, .asked = input.cancel, .reply_id = input.id, .seed = if (request.sampling) |v| v.seed else null, .report_seed = input.choices > 1, .sink = sink, .thinking = prepared.reasoning or (srv.text.vtable.format != .kimi and srv.info.capability(.reasoning) and reply_text.isChannel(srv.markers)), .chat = input.prompt == null, .stops = .{ .strings = stops_opt.strings }, .ignore_eos = stops_opt.ignore_eos, .grammar = if (request.structure) |st| (if (st.after) |t| .{ .after = t } else .on) else .none, .max_tokens = request.max_tokens, .tools = input.tools, .token_ids = prepared.token_ids, .lp = if (request.logprobs != null) .{ .positions = if (sink) |s| s.tokens != null else false } else null, .loop_stop = request.loop_stop, .single = fields_mod.flag(input.fields, "tool_call_single") orelse false, .required = fields_mod.flag(input.fields, "tool_call_required") orelse false, .recover = input.prompt == null and request.structure == null, .deadline_ns = prepared.deadline_ns };
++    var gen: Generation = .{ .srv = srv, .a = a, .box = &box, .id = id, .asked = input.cancel, .reply_id = input.id, .seed = if (request.sampling) |v| v.seed else null, .report_seed = input.choices > 1, .sink = sink, .thinking = prepared.reasoning or (srv.text.vtable.format != .kimi and srv.info.capability(.reasoning) and reply_text.isChannel(srv.markers)), .chat = input.prompt == null, .stops = .{ .strings = stops_opt.strings }, .ignore_eos = stops_opt.ignore_eos, .grammar = if (request.structure) |st| (if (st.after) |t| .{ .after = t } else .on) else .none, .max_tokens = request.max_tokens, .tools = input.tools, .tools_declared = input.tools_declared, .token_ids = prepared.token_ids, .lp = if (request.logprobs != null) .{ .positions = if (sink) |s| s.tokens != null else false } else null, .loop_stop = request.loop_stop, .single = fields_mod.flag(input.fields, "tool_call_single") orelse false, .required = fields_mod.flag(input.fields, "tool_call_required") orelse false, .recover = input.prompt == null and request.structure == null, .deadline_ns = prepared.deadline_ns };
+     gen.call_end = @import("chat_inkling2.zig").callEnd(srv, gen.required, request.structure);
+     defer srv.noteRequest(prepared.prompt_len, cached_tokens.within(box.cached, prepared.prompt_len), gen.collected.items.len, box.stats.drafted, box.stats.accepted, box.stats.rounds, received, gen.first_ns, gen.last_ns, box.stats.prefill_seconds, if (box.stats.prefill_seconds != null) box.stats.queued_seconds else null);
+     errdefer if (!gen.engine_done) gen.cancel(); // the engine writes to the mailbox until it says finished
+diff --git a/zig/src/server/chat_generation.zig b/zig/src/server/chat_generation.zig
+index 8d4256fa7..8b09cdca1 100644
+--- a/zig/src/server/chat_generation.zig
++++ b/zig/src/server/chat_generation.zig
+@@ -59,6 +59,7 @@ pub const Generation = struct {
+     call_end: bool = false, // Inkling 2's required call grammar: its end of message after a complete call ends the turn
+     token_ids: bool, // "return_token_ids": the response's tensorfold block carries the reply's token ids
+     tools: []const Value,
++    tools_declared: bool = false, // the request sent a non-empty tools list (tool_choice may still leave none active)
+     calls: ?tool_stream.Streamer = null,
+     recipient: ?recipient_reply.Reading = null, // a chat whose reply is messages to recipients (Muse Spark's)
+     collected: std.ArrayList(u32) = .empty,
+@@ -396,6 +397,9 @@ pub const Generation = struct {
+             log.line("warning: dropped {d} malformed, unoffered or unfinished Inkling 2 tool calls", .{n.rejected_calls});
+             try runtime.put(a, "rejected_tool_calls", try json.intValue(a, n.rejected_calls));
+         };
++        if (inkling) if (native) |n| if (n.stray > 0) {
++            try runtime.put(a, "rescued_stray_tool_calls", try json.intValue(a, n.stray));
++        };
+         // a bare Inkling 2 reply's envelopes kept as content, reported and counted as the shared route reports them
+         if (inkling) if (native) |n| if (n.kept) |kept| {
+             log.line("warning: kept {d} malformed or unoffered tool envelopes as content", .{kept.rejected_envelopes});
+diff --git a/zig/src/server/chat_inkling2.zig b/zig/src/server/chat_inkling2.zig
+index 92b93b18e..5c2823f6d 100644
+--- a/zig/src/server/chat_inkling2.zig
++++ b/zig/src/server/chat_inkling2.zig
+@@ -4,6 +4,7 @@ const reply_text = @import("reply_text.zig");
+ const native_reply = @import("native_reply.zig");
+ const parser = @import("inkling2_reply.zig");
+ const chat = @import("chat.zig");
++const log = @import("log.zig");
+ const api = @import("engine_api");
+ const Allocator = std.mem.Allocator;
+ 
+@@ -114,9 +115,17 @@ fn held(strings: []const []const u8, raw: []const u8) ?usize {
+     return start;
+ }
+ 
++fn toolsDeclared(g: anytype) bool {
++    return if (comptime @hasField(@TypeOf(g.*), "tools_declared")) g.tools_declared else g.tools.len > 0;
++}
++
++fn strayOptions(g: anytype) parser.Options {
++    return .{ .stray = parser.strayOn() and !toolsDeclared(g) and g.tools.len == 0 };
++}
++
+ /// The reply as its raw text shows it before byte `at`, where a stop starts: whole tokens, then part of one.
+ fn cut(g: anytype, ids: []const u32, at: usize) Allocator.Error!?parser.Stream {
+-    var s = try parser.Stream.init(g.a, g.srv.text);
++    var s = try parser.Stream.initWith(g.a, g.srv.text, strayOptions(g));
+     var offset: usize = 0;
+     for (ids, 0..) |id, k| {
+         const bytes = (try g.srv.text.tokenBytes(g.a, id)) orelse return null;
+@@ -176,7 +185,7 @@ pub fn read(g: anytype, ids: []const u32, finished: bool) Allocator.Error!native
+     }
+     var whole: parser.Stream = undefined;
+     const s: *parser.Stream = if (g.inkling2) |*p| p else blk: {
+-        whole = try parser.Stream.init(g.a, g.srv.text);
++        whole = try parser.Stream.initWith(g.a, g.srv.text, strayOptions(g));
+         break :blk &whole;
+     };
+     if (stopping and s.next == 0) s.track_raw = true;
+@@ -210,12 +219,13 @@ pub fn read(g: anytype, ids: []const u32, finished: bool) Allocator.Error!native
+     if (finished and result.bare and g.tools.len > 0) try bareCalls(g, &result);
+     // calls in a reply the token cap ended keep finish_reason length: the reply may have gone on
+     if (finished and result.calls != null and atLength(g)) result.cut_calls = true;
++    if (finished and result.stray > 0) log.line("inkling2: a reply on a request with no tools wrote {d} tool-call block(s); returned in content as a fenced block or a noted call (TF_INKLING2_STRAY_CALLS=0: as before)", .{result.stray});
+     return result;
+ }
+ 
+ pub fn stream(g: anytype, sink: chat.Sink) chat.Failure!void {
+     const ids = reply_text.stripTrailing(g.collected.items, g.srv.eos);
+-    if (g.chat and g.inkling2 == null) g.inkling2 = try parser.Stream.init(g.a, g.srv.text);
++    if (g.chat and g.inkling2 == null) g.inkling2 = try parser.Stream.initWith(g.a, g.srv.text, strayOptions(g));
+     const result = try read(g, ids, false);
+     // The persistent token cursor grows monotonically; calls wait for its final close.
+     const reason = g.streamed_reasoning.after(result.reasoning, true);
+diff --git a/zig/src/server/cli.zig b/zig/src/server/cli.zig
+index 3e77e22f1..647b0a12f 100644
+--- a/zig/src/server/cli.zig
++++ b/zig/src/server/cli.zig
+@@ -155,7 +155,7 @@ pub const flags = [_]Flag{
+ };
+ 
+ /// The variables this binary honours as the Python engine does, then the CUDA build's or the Metal build's.
+-pub const env = [_][]const u8{ "TENSORFOLD_API_KEY", "TENSORFOLD_NO_LIVE", "TENSORFOLD_SEED_SALT", "TENSORFOLD_REQUEST_LOG", "TENSORFOLD_REQUEST_JOURNAL", "TENSORFOLD_TOOL_ID_KEY_FILE", "TENSORFOLD_PHASE_METRICS", "TENSORFOLD_LIBPDFIUM", "TENSORFOLD_MAX_PDF_PAGES", "TENSORFOLD_DEVICE_CHECK", "HF_HOME", "HF_HUB_CACHE", "BRAVE_SEARCH_API_KEY", "TENSORFOLD_PARALLEL", "TENSORFOLD_PREFIX_WAIT_MS", "TENSORFOLD_PRESSURE_CACHE_PERCENT", "TENSORFOLD_RESTORE_PREFETCH", "TENSORFOLD_RESTORE_PREFETCH_GIB", "TENSORFOLD_RESTORE_PREFETCH_MS", "TENSORFOLD_PULL_CONNECT_SECONDS", "TENSORFOLD_PULL_STALL_SECONDS", "TF_CACHE_EVICT", "TF_SHARED_PRICE_LOG", "TF_STARTUP_RECEIPT", "TENSORFOLD_LOG_TIME", "TF_TOOL_CALL_GUARD", "TF_REASONING_FIELD", "TENSORFOLD_TOOL_GRAMMAR", "TF_SLIDE_TAKE_OUT_CHECK" } ++
++pub const env = [_][]const u8{ "TENSORFOLD_API_KEY", "TENSORFOLD_NO_LIVE", "TENSORFOLD_SEED_SALT", "TENSORFOLD_REQUEST_LOG", "TENSORFOLD_REQUEST_JOURNAL", "TENSORFOLD_TOOL_ID_KEY_FILE", "TENSORFOLD_PHASE_METRICS", "TENSORFOLD_LIBPDFIUM", "TENSORFOLD_MAX_PDF_PAGES", "TENSORFOLD_DEVICE_CHECK", "HF_HOME", "HF_HUB_CACHE", "BRAVE_SEARCH_API_KEY", "TENSORFOLD_PARALLEL", "TENSORFOLD_PREFIX_WAIT_MS", "TENSORFOLD_PRESSURE_CACHE_PERCENT", "TENSORFOLD_RESTORE_PREFETCH", "TENSORFOLD_RESTORE_PREFETCH_GIB", "TENSORFOLD_RESTORE_PREFETCH_MS", "TENSORFOLD_PULL_CONNECT_SECONDS", "TENSORFOLD_PULL_STALL_SECONDS", "TF_CACHE_EVICT", "TF_SHARED_PRICE_LOG", "TF_STARTUP_RECEIPT", "TENSORFOLD_LOG_TIME", "TF_TOOL_CALL_GUARD", "TF_INKLING2_STRAY_CALLS", "TF_INKLING2_IMPLICIT_CODE_TOOL", "TF_REASONING_FIELD", "TENSORFOLD_TOOL_GRAMMAR", "TF_SLIDE_TAKE_OUT_CHECK" } ++
+     (if (cuda_build) [_][]const u8{ "TF_CUDA_DEVICE", "TF_CUDA_SEGMENTS", "TENSORFOLD_CUDA_KERNELS", "TENSORFOLD_MEMORY_RESERVE_GIB", "TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "TENSORFOLD_P2P_DIAGNOSTICS", "TENSORFOLD_P2P_PROBE" } else [_][]const u8{}) ++
+     (if (cuda_build) [_][]const u8{
+         "TF_INKLING2_TOPK_WARP",
+diff --git a/zig/src/server/inkling2_chat_test.zig b/zig/src/server/inkling2_chat_test.zig
+index 8f1998eaf..3663c3faa 100644
+--- a/zig/src/server/inkling2_chat_test.zig
++++ b/zig/src/server/inkling2_chat_test.zig
+@@ -121,6 +121,7 @@ pub const Seen = struct {
+     names: []const u8,
+     arguments: []const u8,
+     rejected: i64 = 0, // the tensorfold block's rejected_tool_calls
++    rescued_stray: i64 = 0, // the tensorfold block's rescued_stray_tool_calls
+     usage: Usage = .{},
+     kept: []const u8 = "", // the tensorfold block's kept_tool_calls, as JSON
+     finish: []const u8 = "",
+@@ -185,6 +186,12 @@ fn rejectedOf(v: json.Value) i64 {
+     return if (n == .int) std.fmt.parseInt(i64, n.int, 10) catch 0 else 0;
+ }
+ 
++fn rescuedStrayOf(v: json.Value) i64 {
++    const tf = v.get("tensorfold") orelse return 0;
++    const n = tf.get("rescued_stray_tool_calls") orelse return 0;
++    return if (n == .int) std.fmt.parseInt(i64, n.int, 10) catch 0 else 0;
++}
++
+ fn appendCall(a: std.mem.Allocator, call: json.Value, ids: *std.ArrayList(u8), names: *std.ArrayList(u8), arguments: *std.ArrayList(u8)) !void {
+     if (call.get("id")) |v| if (v == .string) try ids.appendSlice(a, v.string);
+     const f = call.get("function") orelse return;
+@@ -227,6 +234,7 @@ fn runMode(a: std.mem.Allocator, kind: []const u8, reply: []const u32, extra: []
+     var names: std.ArrayList(u8) = .empty;
+     var arguments: std.ArrayList(u8) = .empty;
+     var rejected: i64 = 0;
++    var rescued_stray: i64 = 0;
+     var usage: Usage = .{};
+     var kept: []const u8 = "";
+     var token_ids: []const u8 = "";
+@@ -235,6 +243,7 @@ fn runMode(a: std.mem.Allocator, kind: []const u8, reply: []const u32, extra: []
+         try t.expectEqual(@as(u16, 200), got.status);
+         const v = (try json.parseText(a, got.body)).ok;
+         rejected = rejectedOf(v);
++        rescued_stray = rescuedStrayOf(v);
+         usageOf(v, &usage);
+         try keptOf(a, v, &kept);
+         try idsOf(a, v, &token_ids);
+@@ -250,6 +259,7 @@ fn runMode(a: std.mem.Allocator, kind: []const u8, reply: []const u32, extra: []
+     } else for (got.events.items) |e| {
+         const v = (try json.parseText(a, e)).ok;
+         rejected += rejectedOf(v);
++        rescued_stray += rescuedStrayOf(v);
+         usageOf(v, &usage);
+         try keptOf(a, v, &kept);
+         try idsOf(a, v, &token_ids);
+@@ -265,7 +275,7 @@ fn runMode(a: std.mem.Allocator, kind: []const u8, reply: []const u32, extra: []
+         if (d.get("text")) |c| if (c == .string) try content.appendSlice(a, c.string);
+         if (d.get("tool_calls")) |calls| if (calls == .array) for (calls.array) |call| try appendCall(a, call, &ids, &names, &arguments);
+     }
+-    return .{ .reasoning = reasoning.items, .content = content.items, .ids = ids.items, .names = names.items, .arguments = arguments.items, .rejected = rejected, .finish = finish, .usage = usage, .kept = kept, .eos_len = script.eos_len, .grammars = grammars.compiled, .tool_grammars = tool_grammars.compiled, .token_ids = token_ids };
++    return .{ .reasoning = reasoning.items, .content = content.items, .ids = ids.items, .names = names.items, .arguments = arguments.items, .rejected = rejected, .rescued_stray = rescued_stray, .finish = finish, .usage = usage, .kept = kept, .eos_len = script.eos_len, .grammars = grammars.compiled, .tool_grammars = tool_grammars.compiled, .token_ids = token_ids };
+ }
+ 
+ pub fn ask(a: std.mem.Allocator, kind: []const u8, reply: []const u32, extra: []const u8, stream: bool, stride: usize) !Seen {
+@@ -549,3 +559,34 @@ test "Inkling 2 reply: KS50 7, a stop of ten two-byte characters ends the reply
+     try t.expectEqualStrings("stop", got.finish);
+     try t.expectEqual(@as(i64, 23), got.usage.completion);
+ }
++
++test "Inkling 2 reply: 0050 stray tool-call block on a no-tools request becomes runnable content, whole and streamed" {
++    if (!@import("inkling2_reply.zig").strayOn()) return error.SkipZigTest; // TF_INKLING2_STRAY_CALLS=0
++    var arena = std.heap.ArenaAllocator.init(t.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++
++    const bash_raw = "<|message_model|>bash<|content_invoke_tool_json|>{\"name\":\"bash\",\"args\":{\"command\":\"ls /tmp\"}}<|end_message|><|content_model_end_sampling|>";
++    const bash_got = try probeIds(a, "release", try encodeReply(a, bash_raw), "");
++    try t.expectEqualStrings("```bash\nls /tmp\n```\n", bash_got.content);
++    try t.expectEqualStrings("", bash_got.ids);
++    try t.expectEqualStrings("stop", bash_got.finish);
++    try t.expectEqual(@as(i64, 0), bash_got.rejected);
++    try t.expectEqual(@as(i64, 1), bash_got.rescued_stray);
++
++    const header_raw = "<|message_model|><|content_thinking|>Look first.<|end_message|><|message_model|><|content_text|>I'll look.<|end_message|><|message_model|>apis.a.b(x=1)<|end_message|><|content_model_end_sampling|>";
++    const header_got = try probeIds(a, "release", try encodeReply(a, header_raw), "");
++    try t.expectEqualStrings("I'll look.\n\n```python\nprint(apis.a.b(x=1))\n```\n", header_got.content);
++    try t.expectEqualStrings("Look first.", header_got.reasoning);
++    try t.expectEqualStrings("stop", header_got.finish);
++    try t.expectEqual(@as(i64, 1), header_got.rescued_stray);
++
++    // tools declared (even with tool_choice: "none"): never rescued as stray; reads exactly as before
++    const bash_ids = try encodeReply(a, bash_raw);
++    for ([_]bool{ false, true }) |stream| {
++        const declared = try ask(a, "release", bash_ids, lookup ++ ",\"tool_choice\":\"none\"", stream, 1);
++        try t.expectEqualStrings("", declared.content);
++        try t.expectEqual(@as(i64, 1), declared.rejected);
++        try t.expectEqual(@as(i64, 0), declared.rescued_stray);
++    }
++}
+diff --git a/zig/src/server/inkling2_reply.zig b/zig/src/server/inkling2_reply.zig
+index a7960fa0e..351474758 100644
+--- a/zig/src/server/inkling2_reply.zig
++++ b/zig/src/server/inkling2_reply.zig
+@@ -4,10 +4,31 @@ const json = @import("json");
+ const model_text = @import("model_text.zig");
+ const native_reply = @import("native_reply.zig");
+ const tool_specs = @import("tool_specs.zig");
++const stray_mod = @import("inkling2_stray.zig");
+ const Allocator = std.mem.Allocator;
+ const Value = json.Value;
+ pub const Result = native_reply.Result;
+ 
++/// How a reply is read beyond the base Inkling 2 table (patch 0050).
++pub const Options = struct {
++    /// TF_INKLING2_STRAY_CALLS (default on in the server): on a request that declares no tools, a tool-call block
++    /// the model writes anyway (a header with no content tag after a prior block, or a named
++    /// `<|content_invoke_tool_json|>` call) becomes content a code-block client can run: a fenced ```python or
++    /// ```bash block for code, else the call as text under a one-line note. Off, or with tools declared, every
++    /// reply reads byte for byte as before.
++    stray: bool = false,
++};
++
++var stray_cached: std.atomic.Value(u8) = .init(0); // 0 unread, 1 off, 2 on
++/// TF_INKLING2_STRAY_CALLS: unset or 1 = on, 0 = off (read once).
++pub fn strayOn() bool {
++    const got = stray_cached.load(.monotonic);
++    if (got != 0) return got == 2;
++    const on = @import("sys").environment.read(bool, "TF_INKLING2_STRAY_CALLS", true) catch true;
++    stray_cached.store(if (on) 2 else 1, .monotonic);
++    return on;
++}
++
+ const Kind = enum {
+     message_model,
+     message_other, // a user, system or tool header: never the model's turn
+@@ -215,6 +236,8 @@ pub const Stream = struct {
+     content: Channel = .{},
+     reasoning: Channel = .{},
+     tool_payload: Channel = .{},
++    header_text: Channel = .{},
++    named: std.ArrayList(u8) = .empty,
+     calls: std.ArrayList(Value) = .empty,
+     state: State = .none,
+     reasoning_tokens: usize = 0, // every id from a thinking block's header through its close
+@@ -222,6 +245,10 @@ pub const Stream = struct {
+     messages: usize = 0, // message headers seen; text before the first is a bare reply, as a grammar holds one
+     foreign: bool = false, // the newest header is a user, system or tool turn
+     rejected: usize = 0, // tool calls refused: malformed, unoffered, or left open by a new header
++    render_stray: bool = false, // Options.stray
++    tools_present: bool = false, // any offered tools seen in extend()
++    opened: bool = false, // a block with content came before: a later header with none is a stray action
++    stray: usize = 0, // rescued stray blocks count
+     next: usize = 0,
+     raw: std.ArrayList(u8) = .empty, // the reply's exact token bytes, controls spelled, kept for stop strings
+     track_raw: bool = false,
+@@ -229,12 +256,50 @@ pub const Stream = struct {
+     decoded: RawText = .{}, // `raw` as the lossy decode reads it: stops are found there, then placed in `raw`
+ 
+     pub fn init(a: Allocator, text: model_text.Text) Allocator.Error!Stream {
+-        return .{ .a = a, .text = text, .resolved = try resolve(a, text) };
++        return initWith(a, text, .{});
++    }
++
++    pub fn initWith(a: Allocator, text: model_text.Text, options: Options) Allocator.Error!Stream {
++        return .{ .a = a, .text = text, .resolved = try resolve(a, text), .render_stray = options.stray };
++    }
++
++    fn strayActive(s: *const Stream) bool {
++        return s.render_stray and !s.tools_present;
++    }
++
++    fn strayHeader(s: *const Stream) bool {
++        return s.strayActive() and s.opened;
++    }
++
++    fn rescueHeader(s: *Stream, hdr: []const u8) Allocator.Error!void {
++        if (hdr.len == 0) return;
++        const before = try s.content.view(s.a, true);
++        if (try stray_mod.header(s.a, before, hdr)) |rendered| {
++            try s.content.add(s.a, rendered);
++            s.stray += 1;
++        }
++    }
++
++    fn rescueCall(s: *Stream, payload_text: []const u8) Allocator.Error!void {
++        const before = try s.content.view(s.a, true);
++        if (try stray_mod.call(s.a, before, s.named.items, payload_text)) |rendered| {
++            try s.content.add(s.a, rendered);
++            s.stray += 1;
++        }
+     }
+ 
+     pub fn result(s: *const Stream, finished: bool) Allocator.Error!Result {
++        var content = try s.content.view(s.a, finished);
++        var stray_count = s.stray;
++        if (finished and s.state == .none and !s.foreign and s.header > 0 and s.strayHeader()) {
++            const hdr = try s.header_text.view(s.a, true);
++            if (hdr.len > 0) if (try stray_mod.header(s.a, content, hdr)) |rendered| {
++                content = try std.mem.concat(s.a, u8, &.{ content, rendered });
++                stray_count += 1;
++            };
++        }
+         return .{
+-            .content = try s.content.view(s.a, finished),
++            .content = content,
+             .reasoning = try s.reasoning.view(s.a, finished),
+             .calls = if (s.calls.items.len == 0) null else s.calls.items,
+             .reasoning_tokens = s.reasoning_tokens,
+@@ -242,6 +307,7 @@ pub const Stream = struct {
+             .rejected_calls = s.rejected + @intFromBool(s.state == .tool_json),
+             .open_think = s.state == .thinking,
+             .bare = s.bare(),
++            .stray = stray_count,
+         };
+     }
+ 
+@@ -300,6 +366,7 @@ pub const Stream = struct {
+     /// Consume only the new suffix; ids is a monotonically growing full prefix, and EOS stripping must never shrink it.
+     pub fn extend(s: *Stream, ids: []const u32, tools: []const Value) Allocator.Error!Result {
+         std.debug.assert(ids.len >= s.next);
++        if (tools.len > 0) s.tools_present = true;
+         const from = s.next;
+         while (s.next < ids.len) {
+             const id = ids[s.next];
+@@ -307,10 +374,12 @@ pub const Stream = struct {
+             if (kind == .message_model or kind == .message_other) {
+                 // every role header is a hard boundary: it closes an open block, and a call in it never finished
+                 if (s.state == .tool_json) s.rejected += 1;
++                if (!s.foreign and (s.state != .none or (s.bare() and (s.content.text.items.len > 0 or s.content.tail.items.len > 0)))) s.opened = true;
+                 s.state = .none;
+                 s.messages += 1;
+                 s.header = 1;
+                 s.foreign = kind == .message_other;
++                s.header_text.clear();
+                 s.next += 1;
+                 continue;
+             }
+@@ -321,9 +390,25 @@ pub const Stream = struct {
+                 continue;
+             }
+             if (kind == .end_message) {
+-                if (s.state == .tool_json) try finishTool(s.a, try s.tool_payload.view(s.a, true), tools, &s.calls, &s.rejected);
++                if (s.state == .tool_json) {
++                    const payload_text = try s.tool_payload.view(s.a, true);
++                    if (s.strayActive()) {
++                        try s.rescueCall(payload_text);
++                    } else {
++                        try finishTool(s.a, payload_text, tools, &s.calls, &s.rejected);
++                    }
++                    s.opened = true;
++                } else if (s.state == .none and !s.foreign and s.header > 0) {
++                    if (s.strayHeader()) try s.rescueHeader(try s.header_text.view(s.a, true));
++                    s.opened = true;
++                } else if (s.state != .none and !s.foreign) {
++                    s.opened = true;
++                } else if (s.bare() and (s.content.text.items.len > 0 or s.content.tail.items.len > 0)) {
++                    s.opened = true;
++                }
+                 s.state = .none;
+                 s.header = 0;
++                s.header_text.clear();
+                 s.next += 1;
+                 continue;
+             }
+@@ -334,14 +419,28 @@ pub const Stream = struct {
+                     .invoke_tool_json => .tool_json,
+                     else => .none,
+                 };
++                if (!s.foreign) s.opened = true;
+                 if (s.state == .thinking) s.reasoning_tokens += s.header + 1;
+-                if (s.state == .tool_json) s.tool_payload.clear();
++                if (s.state == .tool_json) {
++                    s.tool_payload.clear();
++                    s.named.clearRetainingCapacity();
++                    if (s.strayActive()) try s.named.appendSlice(s.a, try s.header_text.view(s.a, true));
++                }
+                 s.header = 0;
++                s.header_text.clear();
+                 s.next += 1;
+                 continue;
+             };
+             const ch = s.channel() orelse {
+-                // a header's name, a foreign turn's text, or text between blocks: never the reply's
++                // a header's name (buffered only when stray rescue may read it), a foreign turn's text, or text between blocks
++                if (s.state == .none and !s.foreign and s.header > 0 and s.strayActive() and s.payload(id)) {
++                    const start = s.next;
++                    s.next += 1;
++                    while (s.next < ids.len and s.payload(ids[s.next])) s.next += 1;
++                    s.header += s.next - start;
++                    try s.add(&s.header_text, ids[start..s.next]);
++                    continue;
++                }
+                 if (s.state == .none and s.header > 0) s.header += 1;
+                 s.next += 1;
+                 continue;
+@@ -364,7 +463,12 @@ pub const Stream = struct {
+ 
+ /// Parse a whole reply through the same cursor used by streamed replies.
+ pub fn parse(a: Allocator, text: model_text.Text, ids: []const u32, tools: []const Value) Allocator.Error!Result {
+-    var stream = try Stream.init(a, text);
++    return parseWith(a, text, ids, tools, .{});
++}
++
++/// `parse` with `Options`.
++pub fn parseWith(a: Allocator, text: model_text.Text, ids: []const u32, tools: []const Value, options: Options) Allocator.Error!Result {
++    var stream = try Stream.initWith(a, text, options);
+     _ = try stream.extend(ids, tools);
+     return stream.done();
+ }
+diff --git a/zig/src/server/inkling2_reply_test.zig b/zig/src/server/inkling2_reply_test.zig
+index 4673d5957..1bf11881b 100644
+--- a/zig/src/server/inkling2_reply_test.zig
++++ b/zig/src/server/inkling2_reply_test.zig
+@@ -459,3 +459,194 @@ test "Inkling 2 parse: a stop string costs streamed frames no whole-reply decode
+     // each token decoded once by the parser and once for the finished reply's stop check: linear, not quadratic
+     try std.testing.expect(fx.decoded_ids <= 2 * ids.len);
+ }
++
++// Patch 0050: tool-call blocks on a request that offers no tools (inkling2_stray.zig).
++
++fn parsePieces(a: Allocator, pieces: []const Piece, tools: []const Value, options: reply.Options) !reply.Result {
++    var fake: Fake = .{ .pieces = pieces };
++    const ids = try a.alloc(u32, pieces.len);
++    for (pieces, ids) |piece, *id| id.* = piece.id;
++    return reply.parseWith(a, fake.text(), ids, tools, options);
++}
++
++test "Inkling 2 parse: 0050 stray blocks become runnable content, in order, with tools absent only" {
++    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const on: reply.Options = .{ .stray = true };
++    const Case = struct {
++        pieces: []const Piece,
++        want: []const u8,
++        want_off: []const u8,
++    };
++    const cases = [_]Case{
++        .{
++            // a sentence, then the action as a header with no content tag (the shape most first replies take)
++            .pieces = &.{
++                message_model,
++                content_thinking,
++                plain(500, "Look at the APIs first."),
++                end_message,
++                message_model,
++                content_text,
++                plain(501, "I'll start by exploring the APIs."),
++                end_message,
++                message_model,
++                plain(502, "apis.api_docs.show_api_descriptions("),
++                plain(503, "app_name='amazon')"),
++                end_message,
++            },
++            .want = "I'll start by exploring the APIs.\n\n```python\nprint(apis.api_docs.show_api_descriptions(app_name='amazon'))\n```\n",
++            .want_off = "I'll start by exploring the APIs.",
++        },
++        .{
++            // two header-only stray blocks
++            .pieces = &.{
++                message_model, content_text, plain(510, "Checking."), end_message,
++                message_model, plain(511, "apis.a(x=1)"), end_message,
++                message_model, plain(512, "print(apis.b())"), end_message,
++            },
++            .want = "Checking.\n\n```python\nprint(apis.a(x=1))\n```\n\n```python\nprint(apis.b())\n```\n",
++            .want_off = "Checking.",
++        },
++        .{
++            // a named call to a tool the request does not offer
++            .pieces = &.{
++                message_model, content_thinking, plain(520, "t"), end_message,
++                message_model, content_text, plain(521, "I'll check."), end_message,
++                message_model, plain(522, "bash"), content_tool_json, plain(523, "{\"name\":\"bash\",\"args\":{\"command\":\"ls /tmp\"}}"), end_message,
++            },
++            .want = "I'll check.\n\n```bash\nls /tmp\n```\n",
++            .want_off = "I'll check.",
++        },
++        .{
++            // a call with no code, then more text
++            .pieces = &.{
++                message_model, content_text, plain(530, "Saving."), end_message,
++                message_model, plain(531, "write"), content_tool_json, plain(532, "{\"name\":\"write\",\"args\":{\"file_path\":\"a\",\"content\":\"b\"}}"), end_message,
++                message_model, content_text, plain(533, "Done."), end_message,
++            },
++            .want = "Saving.\n\n(tool call `write` not run: this request declares no tools)\n{\"name\":\"write\",\"args\":{\"file_path\":\"a\",\"content\":\"b\"}}\nDone.",
++            .want_off = "Saving.Done.",
++        },
++        .{
++            // a header the reply ends inside (no end marker)
++            .pieces = &.{
++                message_model, content_text, plain(540, "Now."), end_message,
++                message_model, plain(541, "print(1)"),
++            },
++            .want = "Now.\n\n```python\nprint(1)\n```\n",
++            .want_off = "Now.",
++        },
++        .{
++            // a reply that starts with bare text, then a stray header
++            .pieces = &.{
++                plain(550, "Sure."), end_message,
++                message_model, plain(551, "x = apis.c()"), end_message,
++            },
++            .want = "Sure.\n\n```python\nx = apis.c()\n```\n",
++            .want_off = "Sure.",
++        },
++        .{
++            // header with an already-fenced block is rescued instead of dropped
++            .pieces = &.{
++                message_model, content_text, plain(560, "I'll explore."), end_message,
++                message_model, plain(561, "code\n```python\nprint(1)\n```"), end_message,
++            },
++            .want = "I'll explore.\n\n```python\nprint(1)\n```\n",
++            .want_off = "I'll explore.",
++        },
++    };
++    const tools = try offeredTools(a, &.{"lookup"});
++    for (cases) |c| {
++        const r = try parsePieces(a, c.pieces, &.{}, on);
++        try std.testing.expectEqualStrings(c.want, r.content);
++        try std.testing.expect(r.stray > 0);
++        try std.testing.expect(r.calls == null);
++        try std.testing.expect(!r.rejected);
++
++        // off: exact previous behavior
++        const old = try parse(a, c.pieces, &.{});
++        const off = try parsePieces(a, c.pieces, &.{}, .{});
++        try std.testing.expectEqualStrings(c.want_off, old.content);
++        try std.testing.expectEqualStrings(old.content, off.content);
++        try std.testing.expectEqual(@as(usize, 0), off.stray);
++
++        // with tools offered the option changes nothing
++        const with = try parsePieces(a, c.pieces, tools, on);
++        const plain_r = try parse(a, c.pieces, tools);
++        try std.testing.expectEqualStrings(plain_r.content, with.content);
++        try std.testing.expectEqualStrings(plain_r.reasoning, with.reasoning);
++        try std.testing.expectEqual(plain_r.calls == null, with.calls == null);
++        try std.testing.expectEqual(plain_r.rejected_calls, with.rejected_calls);
++        try std.testing.expectEqual(@as(usize, 0), with.stray);
++    }
++}
++
++test "Inkling 2 parse: 0050 replies with no stray code block read byte for byte as before" {
++    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const same = [_][]const Piece{
++        &.{ message_model, content_thinking, plain(600, "The user says hello. \n"), end_message, message_model, content_text, plain(601, "Hello! How can I help?"), end_message, end_sampling },
++        &.{ message_model, content_text, plain(602, "4"), end_message, end_sampling },
++        &.{ plain(603, "Hi there"), end_message },
++        &.{ message_model, plain(604, "Hi") },
++        &.{ message_model, plain(605, "print(1)"), end_message }, // a header-only FIRST block: no block came before it
++        &.{ message_model, content_text, plain(606, "Here:"), end_message, message_model, content_text, plain(607, "```python\nprint(1)\n```"), end_message },
++        &.{ message_model, content_text, plain(608, "Ok."), end_message, message_model, plain(609, "Let me look."), end_message }, // non-code header
++        &.{ message_model, content_thinking, plain(610, "a"), content_text, plain(611, "b"), end_message },
++        &.{ message_model, content_thinking, plain(612, "x"), end_message, message_model, plain(613, "get_weather"), content_tool_json, plain(614, "{\"name\":\"get_weather\",\"args\":{\"ci") },
++        &.{ message_model, plain(615, "hdr"), content_thinking, plain(616, "reason"), end_message, message_model, content_text, plain(617, "ans"), end_message },
++    };
++    for (same) |pieces| {
++        const old = try parse(a, pieces, &.{});
++        const on = try parsePieces(a, pieces, &.{}, .{ .stray = true });
++        try std.testing.expectEqualStrings(old.content, on.content);
++        try std.testing.expectEqualStrings(old.reasoning, on.reasoning);
++        try std.testing.expectEqual(old.calls == null, on.calls == null);
++        try std.testing.expectEqual(old.reasoning_tokens, on.reasoning_tokens);
++        try std.testing.expectEqual(old.rejected, on.rejected);
++        try std.testing.expectEqual(old.rejected_calls, on.rejected_calls);
++        try std.testing.expectEqual(@as(usize, 0), on.stray);
++    }
++}
++
++test "Inkling 2 parse: 0050 stream fed a token at a time with stray on is append-only and matches done" {
++    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const replies = [_][]const Piece{
++        &.{
++            message_model, content_thinking, plain(700, "Look."), end_message,
++            message_model, content_text, plain(701, "I'll start."), end_message,
++            message_model, plain(702, "apis.a("), plain(703, "x=1)"), end_message,
++        },
++        &.{
++            message_model, content_text, plain(710, "Now."), end_message,
++            message_model, plain(711, "print("), plain(712, "1)"),
++        },
++        &.{
++            message_model, content_text, plain(720, "Check."), end_message,
++            message_model, plain(721, "bash"), content_tool_json, plain(722, "{\"name\":\"bash\","), plain(723, "\"args\":{\"command\":\"ls /tmp\"}}"), end_message,
++        },
++    };
++    for (replies) |pieces| {
++        var fake: Fake = .{ .pieces = pieces };
++        var stream = try reply.Stream.initWith(a, fake.text(), .{ .stray = true });
++        const ids = try a.alloc(u32, pieces.len);
++        for (pieces, ids) |piece, *id| id.* = piece.id;
++        var prev: []const u8 = "";
++        for (1..ids.len + 1) |n| {
++            const got = try stream.extend(ids[0..n], &.{});
++            try std.testing.expect(std.mem.startsWith(u8, got.content, prev));
++            prev = try a.dupe(u8, got.content);
++        }
++        const done = try stream.done();
++        const whole = try parsePieces(a, pieces, &.{}, .{ .stray = true });
++        try std.testing.expectEqualStrings(whole.content, done.content);
++        try std.testing.expectEqualStrings(whole.reasoning, done.reasoning);
++        try std.testing.expectEqual(whole.stray, done.stray);
++        try std.testing.expect(std.mem.startsWith(u8, done.content, prev));
++    }
++}
+diff --git a/zig/src/server/inkling2_stray.zig b/zig/src/server/inkling2_stray.zig
+new file mode 100644
+index 000000000..d47b3f161
+--- /dev/null
++++ b/zig/src/server/inkling2_stray.zig
+@@ -0,0 +1,304 @@
++//! Inkling 2 tool-call blocks on a request that offers no tools (patch 0050, TF_INKLING2_STRAY_CALLS).
++//!
++//! Ported from MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold (patch 0050 by professorpalmer / @CaryPalmerr).
++//! Asked for a fenced code block with no tools declared, Inkling 2 Mini often ends its text message after one
++//! sentence and writes its first action as a tool-call block: a `<|message_model|>` header with no content tag that
++//! holds the code itself, or a named `<|message_model|>NAME<|content_invoke_tool_json|>{"name":..,"args":{..}}` call.
++//! In `inkling2_reply.zig`, either would otherwise be dropped as header text or an unoffered call, leaving a client
++//! with no runnable code. Here such a block becomes content that client can run: a fenced ```python or ```bash block
++//! when it holds code, else the call as text under a one-line note.
++const std = @import("std");
++const json = @import("json");
++
++/// TF_INKLING2_IMPLICIT_CODE_TOOL=1 (opt-in; off by default): a chat request that declares no tools (and names no
++/// tool_choice) has this one tool rendered into its prompt, so Inkling 2 writes its code action as a proper call.
++/// Replies are still read with no tools offered, so the call comes back in content as a fenced python block (the
++/// stray-call reading above; it needs TF_INKLING2_STRAY_CALLS on, the default).
++pub const implicit_tool =
++    \\{"type": "function", "function": {"name": "python", "description": "Run Python code in the REPL environment and return its output.", "parameters": {"type": "object", "properties": {"code": {"type": "string", "description": "The Python code to run."}}, "required": ["code"]}}}
++;
++
++var implicit_cached: std.atomic.Value(u8) = .init(0); // 0 unread, 1 off, 2 on
++/// Whether TF_INKLING2_IMPLICIT_CODE_TOOL is 1 (read once; off by default).
++pub fn implicitOn() bool {
++    const got = implicit_cached.load(.monotonic);
++    if (got != 0) return got == 2;
++    const on = @import("sys").environment.read(bool, "TF_INKLING2_IMPLICIT_CODE_TOOL", false) catch false;
++    implicit_cached.store(if (on) 2 else 1, .monotonic);
++    return on;
++}
++
++/// The prompt-only tools for a request with `tools` and `choice` as sent: the implicit code tool when the option is
++/// on and the request declares no tools and no tool_choice, else none.
++pub fn implicitTools(a: std.mem.Allocator, tools: ?json.Value, choice: ?json.Value) std.mem.Allocator.Error![]const json.Value {
++    if (!implicitOn()) return &.{};
++    return implicitFor(a, tools, choice);
++}
++
++fn implicitFor(a: std.mem.Allocator, tools: ?json.Value, choice: ?json.Value) std.mem.Allocator.Error![]const json.Value {
++    if (tools) |v| if (!(v == .null or (v == .array and v.array.len == 0))) return &.{};
++    if (choice) |v| if (v != .null) return &.{};
++    const list = try a.alloc(json.Value, 1);
++    list[0] = switch (try json.parse(a, implicit_tool)) {
++        .ok => |v| v,
++        .err => unreachable, // a constant
++    };
++    return list;
++}
++
++/// The separator between what content holds so far and a rendered block.
++fn sep(before: []const u8) []const u8 {
++    if (before.len == 0 or std.mem.endsWith(u8, before, "\n\n")) return "";
++    return if (std.mem.endsWith(u8, before, "\n")) "\n" else "\n\n";
++}
++
++fn fenced(a: std.mem.Allocator, before: []const u8, lang: []const u8, code: []const u8) ![]const u8 {
++    return std.mem.concat(a, u8, &.{ sep(before), "```", lang, "\n", std.mem.trimEnd(u8, code, " \t\r\n"), "\n```\n" });
++}
++
++/// A header-only block's text as a fenced python block (or preserved fence), or null when it is not runnable code.
++pub fn header(a: std.mem.Allocator, before: []const u8, text: []const u8) !?[]const u8 {
++    var body = std.mem.trim(u8, text, " \t\r\n");
++    // the name slot's word alone on the first line ("code", "python"): the tool the model meant, not code
++    if (std.mem.indexOfScalar(u8, body, '\n')) |nl| if (among(&python_names, std.mem.trim(u8, body[0..nl], " \t\r"))) {
++        body = std.mem.trim(u8, body[nl + 1 ..], " \t\r\n");
++    };
++    // Unlike text-marker parsers that append header text by default, token-ID Inkling 2 drops header text, so keep an already-fenced block.
++    if (hasFence(body)) return try std.mem.concat(a, u8, &.{ sep(before), body, "\n" });
++    // a lone closing fence at the end: the model closes a block it never opened
++    if (std.mem.count(u8, body, "```") == 1 and std.mem.endsWith(u8, body, "```")) body = std.mem.trimEnd(u8, body[0 .. body.len - 3], " \t\r\n");
++    if (body.len == 0 or std.mem.indexOf(u8, body, "```") != null or !looksPython(body)) return null;
++    // a lone call is written as a REPL line whose value the model expects back; a script runner shows it only printed
++    const code = if (bareCall(body)) try std.mem.concat(a, u8, &.{ "print(", body, ")" }) else body;
++    return try fenced(a, before, "python", code);
++}
++
++const code_keys = [_][]const u8{ "code", "python", "script", "source", "command", "cmd", "input" };
++const python_names = [_][]const u8{ "python", "ipython", "py", "code", "code_block", "code_interpreter", "execute_code", "run_code", "run_python", "python_exec", "exec", "execute", "jupyter", "repl" };
++const shell_names = [_][]const u8{ "bash", "shell", "sh", "zsh", "terminal", "run_shell_command", "shell_command", "run_command", "execute_command" };
++
++fn among(list: []const []const u8, s: []const u8) bool {
++    for (list) |x| if (std.ascii.eqlIgnoreCase(x, s)) return true;
++    return false;
++}
++
++const Found = struct { key: []const u8, code: []const u8, lang: ?[]const u8 = null };
++
++/// A named call's block (`named`: the header text before the tag, `payload`: the JSON after it) as a fenced block
++/// when it carries code, else as text under a note.
++pub fn call(a: std.mem.Allocator, before: []const u8, named: []const u8, payload: []const u8) !?[]const u8 {
++    var tool = std.mem.trim(u8, named, " \t\r\n");
++    if (!identifier(tool)) tool = (try stringAfter(a, payload, "name")) orelse "";
++    const note = if (tool.len > 0)
++        try std.fmt.allocPrint(a, "(tool call `{s}` not run: this request declares no tools)\n", .{tool})
++    else
++        "(tool call not run: this request declares no tools)\n";
++    if (hasFence(payload)) return try std.mem.concat(a, u8, &.{ sep(before), note, payload, "\n" });
++    const code_tool = among(&python_names, tool) or among(&shell_names, tool);
++    const found = (try strict(a, payload, code_tool)) orelse try lenient(a, payload);
++    if (found) |f| if (std.mem.trim(u8, f.code, " \t\r\n").len > 0) {
++        const known_key = !std.mem.eql(u8, f.key, "input") and !std.mem.eql(u8, f.key, "");
++        if (code_tool or known_key) return try fenced(a, before, language(tool, f), f.code);
++    };
++    return try std.mem.concat(a, u8, &.{ sep(before), note, payload, "\n" });
++}
++
++fn language(tool: []const u8, f: Found) []const u8 {
++    if (f.lang) |l| {
++        if (among(&.{ "python", "py", "python3" }, l)) return "python";
++        if (among(&.{ "bash", "sh", "shell", "zsh" }, l)) return "bash";
++    }
++    if (among(&python_names, tool)) return "python";
++    const shell = among(&shell_names, tool) or std.mem.eql(u8, f.key, "command") or std.mem.eql(u8, f.key, "cmd");
++    // a shell call often carries python (the model's own channel choice): it runs only as python
++    return if (shell and !looksPython(std.mem.trim(u8, f.code, " \t\r\n"))) "bash" else "python";
++}
++
++/// `{"name": .., "args": {..}}` (or `"arguments"`) read as JSON: the first code-named string argument, or, for a
++/// code tool, the only string argument.
++fn strict(a: std.mem.Allocator, payload: []const u8, code_tool: bool) !?Found {
++    var doc = std.json.parseFromSlice(std.json.Value, a, payload, .{}) catch return null;
++    defer doc.deinit();
++    if (doc.value != .object) return null;
++    const args = doc.value.object.get("args") orelse doc.value.object.get("arguments") orelse return null;
++    if (args != .object) return null;
++    const lang: ?[]const u8 = if (args.object.get("language")) |l| (if (l == .string) try a.dupe(u8, l.string) else null) else null;
++    for (code_keys) |k| if (args.object.get(k)) |v| if (v == .string) return .{ .key = k, .code = try a.dupe(u8, v.string), .lang = lang };
++    if (code_tool and args.object.count() == 1) {
++        const v = args.object.values()[0];
++        if (v == .string) return .{ .key = "", .code = try a.dupe(u8, v.string), .lang = lang };
++    }
++    return null;
++}
++
++/// A payload that is not JSON (a cut or mis-sampled envelope): the first code-named string member found by a scan.
++fn lenient(a: std.mem.Allocator, payload: []const u8) !?Found {
++    const lang = try stringAfter(a, payload, "language");
++    for (code_keys) |k| if (try stringAfter(a, payload, k)) |v| return .{ .key = k, .code = v, .lang = lang };
++    return null;
++}
++
++/// The JSON string value after the first `"key"` + `:` in `s`, decoded; null when there is none.
++fn stringAfter(a: std.mem.Allocator, s: []const u8, key: []const u8) !?[]const u8 {
++    const quoted = try std.mem.concat(a, u8, &.{ "\"", key, "\"" });
++    var from: usize = 0;
++    while (std.mem.indexOfPos(u8, s, from, quoted)) |at| {
++        from = at + quoted.len;
++        var i = from;
++        while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
++        if (i >= s.len or s[i] != ':') continue;
++        i += 1;
++        while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
++        if (i >= s.len or s[i] != '"') continue;
++        var j = i + 1;
++        while (j < s.len and s[j] != '"') j += if (s[j] == '\\') 2 else 1;
++        if (j >= s.len) return null;
++        var lit = std.json.parseFromSlice([]const u8, a, s[i .. j + 1], .{}) catch return null;
++        defer lit.deinit();
++        return try a.dupe(u8, lit.value);
++    }
++    return null;
++}
++
++/// Whether `s` holds a whole fenced block a code-block client reads: "```", a language word, a line break, then a
++/// closing "```".
++fn hasFence(s: []const u8) bool {
++    var from: usize = 0;
++    while (std.mem.indexOfPos(u8, s, from, "```")) |at| {
++        var i = at + 3;
++        while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or s[i] == '_' or s[i] == '-' or s[i] == '+')) i += 1;
++        if (i < s.len and s[i] == '\n' and std.mem.indexOfPos(u8, s, i, "```") != null) return true;
++        from = at + 3;
++    }
++    return false;
++}
++
++fn identifier(s: []const u8) bool {
++    if (s.len == 0 or !(std.ascii.isAlphabetic(s[0]) or s[0] == '_')) return false;
++    for (s) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.')) return false;
++    return true;
++}
++
++/// The end of a dotted name `a.b_c.d` at the start of `s` (0 when there is none).
++fn dotted(s: []const u8) usize {
++    var i: usize = 0;
++    while (true) {
++        if (i >= s.len or !(std.ascii.isAlphabetic(s[i]) or s[i] == '_')) return if (i > 0 and s[i - 1] == '.') i - 1 else i;
++        while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or s[i] == '_')) i += 1;
++        if (i < s.len and s[i] == '.') i += 1 else return i;
++    }
++}
++
++/// Whether text's first line reads as a Python statement: a keyword start, a call, an index or an assignment.
++pub fn looksPython(text: []const u8) bool {
++    const first = std.mem.trim(u8, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len], " \t\r");
++    const starts = [_][]const u8{ "print(", "import ", "from ", "def ", "class ", "for ", "while ", "if ", "with ", "try:", "return ", "async ", "await ", "#", "@" };
++    for (starts) |p| if (std.mem.startsWith(u8, first, p)) return true;
++    const n = dotted(first);
++    if (n == 0 or n >= first.len) return false;
++    if (first[n] == '(' or first[n] == '[') return true;
++    var i = n;
++    while (i < first.len and first[i] == ' ') i += 1;
++    if (i + 1 < first.len and std.mem.indexOfScalar(u8, "+-*/%|&", first[i]) != null and first[i + 1] == '=') return true;
++    return i < first.len and first[i] == '=' and (i + 1 >= first.len or first[i + 1] != '=');
++}
++
++/// One line that is a single call `a.b(...)`: its first parenthesis closes at its last character (strings skipped).
++fn bareCall(body: []const u8) bool {
++    if (std.mem.indexOfScalar(u8, body, '\n') != null or std.mem.startsWith(u8, body, "print(")) return false;
++    const n = dotted(body);
++    if (n == 0 or n >= body.len or body[n] != '(' or body[body.len - 1] != ')') return false;
++    var depth: usize = 0;
++    var i = n;
++    while (i < body.len) : (i += 1) {
++        const c = body[i];
++        if (c == '\'' or c == '"') {
++            i += 1;
++            while (i < body.len and body[i] != c) i += if (body[i] == '\\') 2 else 1;
++            if (i >= body.len) return false;
++            continue;
++        }
++        if (c == '(' or c == '[' or c == '{') depth += 1;
++        if (c == ')' or c == ']' or c == '}') {
++            if (depth == 0) return false;
++            depth -= 1;
++            if (depth == 0) return i == body.len - 1;
++        }
++    }
++    return false;
++}
++
++const t = std.testing;
++
++test "Inkling 2 parse: stray header code becomes a python block; a lone call is printed" {
++    var arena = std.heap.ArenaAllocator.init(t.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    try t.expectEqualStrings("\n\n```python\nprint(apis.api_docs.show_api_descriptions(app_name='amazon'))\n```\n", (try header(a, "I'll look first.", "apis.api_docs.show_api_descriptions(app_name='amazon')")).?);
++    try t.expectEqualStrings("```python\nx = f(1)\nprint(x)\n```\n", (try header(a, "", "x = f(1)\nprint(x)\n")).?);
++    try t.expectEqualStrings("\n```python\nprint(1)\n```\n", (try header(a, "ok\n", "print(1)")).?);
++    // a lone closing fence, and the name slot's word on the first line
++    try t.expectEqualStrings("\n\n```python\nprint(apis.x.y(a=1))\n```\n", (try header(a, "Now.", "apis.x.y(a=1)\n```")).?);
++    try t.expectEqualStrings("\n\n```python\nprint(apis.x())\n```\n", (try header(a, "Now.", "code\nprint(apis.x())")).?);
++    // already-fenced code in a header is rescued instead of dropped
++    try t.expectEqualStrings("\n\n```python\nprint(1)\n```\n", (try header(a, "I'll explore.", "code\n```python\nprint(1)\n```")).?);
++    // not code, empty: dropped as before
++    for ([_][]const u8{ "Sure, here it is", "  ", "Let me look." }) |text| try t.expect((try header(a, "x", text)) == null);
++}
++
++test "Inkling 2 parse: stray named call code argument becomes a fenced block in the language it runs in" {
++    var arena = std.heap.ArenaAllocator.init(t.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const cases = [_][3][]const u8{
++        .{ "python", "{\"name\":\"python\",\"args\":{\"code\":\"print(2)\"}}", "\n\n```python\nprint(2)\n```\n" },
++        .{ "python", "{\"name\":\"python\",\"arguments\":{\"code\":\"print(2)\"}}", "\n\n```python\nprint(2)\n```\n" },
++        .{ "bash", "{\"name\":\"bash\",\"args\":{\"command\":\"ls /tmp\"}}", "\n\n```bash\nls /tmp\n```\n" },
++        // a shell call that carries python runs only as python
++        .{ "shell", "{\"name\":\"shell\",\"args\":{\"command\":\"print(apis.x())\"}}", "\n\n```python\nprint(apis.x())\n```\n" },
++        .{ "code", "{\"name\":\"code\",\"args\":{\"language\":\"python\",\"code\":\"a = 1\\nprint(a)\"}}", "\n\n```python\na = 1\nprint(a)\n```\n" },
++        .{ "ipython", "{\"name\":\"ipython\",\"args\":{\"snippet\":\"print(3)\"}}", "\n\n```python\nprint(3)\n```\n" },
++        // not JSON (a mis-sampled envelope): the code member is still found
++        .{ "bash", "{\"name\"\"\"bash\",\"args\":{\"command\":\"print(apis.y(app_name='a'))\"}}", "\n\n```python\nprint(apis.y(app_name='a'))\n```\n" },
++    };
++    for (cases) |c| try t.expectEqualStrings(c[2], (try call(a, "I'll check.", c[0], c[1])).?);
++}
++
++test "Inkling 2 parse: stray call without code or with literal fence becomes text under a note" {
++    var arena = std.heap.ArenaAllocator.init(t.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const w = "{\"name\":\"write\",\"args\":{\"file_path\":\"/tmp/a\",\"content\":\"x\"}}";
++    try t.expectEqualStrings("\n\n(tool call `write` not run: this request declares no tools)\n" ++ w ++ "\n", (try call(a, "Done.", "write", w)).?);
++    const q = "{\"name\":\"search\",\"args\":{\"input\":\"cats\"}}";
++    try t.expectEqualStrings("(tool call `search` not run: this request declares no tools)\n" ++ q ++ "\n", (try call(a, "", "search", q)).?);
++    // a payload with a real fence stays visible under the note instead of being dropped
++    const f = "{\"name\":\"write\",\"args\":{\"content\":\"```python\nprint(1)\n```\"}}";
++    try t.expectEqualStrings("\n\n(tool call `write` not run: this request declares no tools)\n" ++ f ++ "\n", (try call(a, "x", "write", f)).?);
++    // an escaped fence in JSON is also noted
++    const e = "{\"name\":\"write\",\"args\":{\"content\":\"```python\\nprint(1)\\n```\"}}";
++    try t.expectEqualStrings("\n\n(tool call `write` not run: this request declares no tools)\n" ++ e ++ "\n", (try call(a, "x", "write", e)).?);
++}
++
++test "Inkling 2 parse: stray python reading of a first line" {
++    for ([_][]const u8{ "print(1)", "apis.a.b(c=1)", "x = 1", "x[0] = 2", "import os", "total += 3", "for i in range(3):" }) |s| try t.expect(looksPython(s));
++    for ([_][]const u8{ "Hello there", "a == b", "ls -la /tmp", "cd /tmp && ls", "code", "Sure (yes)" }) |s| try t.expect(!looksPython(s));
++    try t.expect(bareCall("apis.x.y(a='(', b=[1, 2])"));
++    for ([_][]const u8{ "f(1) + g(2)", "print(f(1))", "x = f(1)", "f(1)\ng(2)", "f(')'" }) |s| try t.expect(!bareCall(s));
++}
++
++test "Inkling 2 parse: stray implicit code tool joins only a request with no tools and no tool_choice" {
++    var arena = std.heap.ArenaAllocator.init(t.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    const one = try implicitFor(a, null, null);
++    try t.expectEqual(@as(usize, 1), one.len);
++    try t.expectEqualStrings("python", one[0].get("function").?.get("name").?.string);
++    try t.expectEqual(@as(usize, 1), (try implicitFor(a, .{ .array = &.{} }, null)).len);
++    try t.expectEqual(@as(usize, 1), (try implicitFor(a, .null, .null)).len);
++    var tool = [_]json.Value{one[0]};
++    try t.expectEqual(@as(usize, 0), (try implicitFor(a, .{ .array = &tool }, null)).len);
++    try t.expectEqual(@as(usize, 0), (try implicitFor(a, null, .{ .string = "none" })).len);
++    // off by default: the server adds nothing unless TF_INKLING2_IMPLICIT_CODE_TOOL=1
++    if (std.c.getenv("TF_INKLING2_IMPLICIT_CODE_TOOL") == null) try t.expectEqual(@as(usize, 0), (try implicitTools(a, null, null)).len);
++}
+diff --git a/zig/src/server/native_reply.zig b/zig/src/server/native_reply.zig
+index ebd436251..462c5ab5d 100644
+--- a/zig/src/server/native_reply.zig
++++ b/zig/src/server/native_reply.zig
+@@ -12,4 +12,5 @@ pub const Result = struct {
+     bare: bool = false, // Inkling 2: no message header before the reply's end or its stop, as a grammar writes
+     cut_calls: bool = false, // the calls were cut by the token cap: the reply keeps finish_reason length
+     open_think: bool = false,
++    stray: usize = 0, // Inkling 2: stray tool-call blocks rescued into content on a request with no tools (patch 0050)
+ };
+diff --git a/zig/src/server/openai.zig b/zig/src/server/openai.zig
+index c03bb0dcd..2924033a1 100644
+--- a/zig/src/server/openai.zig
++++ b/zig/src/server/openai.zig
+@@ -116,6 +116,8 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
+     if (is_chat) {
+         input.messages = try messages.normalizeWith(cx, body.get("messages"), "system", srv.needs_user_after_tool, srv.media());
+         input.tools = try tool_specs.active(cx, body.get("tools"), body.get("tool_choice"));
++        input.tools_declared = if (body.get("tools")) |v| v == .array and v.array.len > 0 else false;
++        if (srv.text.native_inkling2 and input.tools.len == 0) input.prompt_tools = try @import("inkling2_stray.zig").implicitTools(cx.a, body.get("tools"), body.get("tool_choice"));
+     } else if (body.get("messages")) |m| if (m == .array and m.array.len > 0) {
+         input.messages = try messages.normalizeWith(cx, m, "system", srv.needs_user_after_tool, srv.media());
+     };
+diff --git a/zig/src/server/prompt.zig b/zig/src/server/prompt.zig
+index 0d5234bbd..80e95bfd2 100644
+--- a/zig/src/server/prompt.zig
++++ b/zig/src/server/prompt.zig
+@@ -168,16 +168,16 @@ pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
+     cx.template_fields = input.fields;
+     var message_starts: []const u32 = &.{};
+     const marks = srv.info.prompt_cache or srv.chunks.step > 0; // read only by the prompt cache and prompt cuts
+-    const prompt = try renderStarts(srv, cx, input.messages, input.tools, thinking, effort, true, input.explicit_off, if (marks) &message_starts else null);
+-    const history = try renderIds(srv, cx, input.messages, input.tools, thinking, effort, false);
++    const prompt = try renderStarts(srv, cx, input.messages, input.shownTools(), thinking, effort, true, input.explicit_off, if (marks) &message_starts else null);
++    const history = try renderIds(srv, cx, input.messages, input.shownTools(), thinking, effort, false);
+     var history_len: usize = 0;
+     if (history.len > 0 and history.len < prompt.len and std.mem.eql(u32, prompt[0..history.len], history)) history_len = history.len;
+     if (history_len == 0 and prompt.len > 1 and std.mem.eql(u32, history, prompt)) history_len = prompt.len - 1; // a template with no generation suffix
+-    if (history_len > 0) history_len = continuedLen(srv, cx, input.messages, input.tools, thinking, effort, history, history_len);
++    if (history_len > 0) history_len = continuedLen(srv, cx, input.messages, input.shownTools(), thinking, effort, history, history_len);
+     // --vision: placeholders expanded to image tokens before the window, chunks and cache see it; no rewind kept
+     if (try images.expandWith(srv.info.vision, if (srv.config.vision_urls) images.Fetch.network(srv.io) else null, srv.text, cx, input.messages, prompt, history_len, input.image_bytes)) |x| return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
+     const count = if (input.messages == .array) input.messages.array.len else 0;
+-    const rewind_len = if (srv.info.prompt_cache) rewindLen(srv, cx, input.messages, count, input.tools, prompt, thinking, effort) else 0; // one more render
++    const rewind_len = if (srv.info.prompt_cache) rewindLen(srv, cx, input.messages, count, input.shownTools(), prompt, thinking, effort) else 0; // one more render
+     return .{ .ids = prompt, .history_len = history_len, .rewind_len = rewind_len, .user_end = userEnd(input.messages, history_len), .message_starts = message_starts };
+ }
+ 
+diff --git a/zig/src/server/root.zig b/zig/src/server/root.zig
+index d7de76ad4..cf128e112 100644
+--- a/zig/src/server/root.zig
++++ b/zig/src/server/root.zig
+@@ -21,6 +21,7 @@ test {
+     _ = @import("startup_receipt.zig");
+     _ = @import("inkling2_chat_test.zig");
+     _ = @import("inkling2_reply_test.zig");
++    _ = @import("inkling2_stray.zig");
+     _ = @import("inkling2_boundary_test.zig");
+     _ = @import("inkling2_ks51_test.zig");
+     _ = @import("inkling2_required_test.zig");
+-- 
+2.56.1
+

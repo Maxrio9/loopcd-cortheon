@@ -1,0 +1,31 @@
+From bfc745a0dbb4a0ab882ba5a7ff6c41c7ea9ada36 Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 18:22:06 +0100
+Subject: [PATCH 2/9] inkling2 server: enforce thinking_budget (think_close for
+ Inkling)
+
+---
+ zig/src/server/server.zig | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/zig/src/server/server.zig b/zig/src/server/server.zig
+index 53d04dd66..5b79b3fb3 100644
+--- a/zig/src/server/server.zig
++++ b/zig/src/server/server.zig
+@@ -173,6 +173,13 @@ pub const Server = struct {
+             const trail = try text.encode(a, "\n\n", false);
+             srv.think_close = try std.mem.concat(a, u32, &.{ lead, &.{end}, trail });
+             srv.think_close_end = end;
++        } else if (text.native_inkling2) inkling: {
++            // Inkling closes a thinking message and opens the reply text: end_message, message_model, content_text.
++            const end = text.tokenId("<|end_message|>") orelse break :inkling;
++            const model = text.tokenId("<|message_model|>") orelse break :inkling;
++            const reply = text.tokenId("<|content_text|>") orelse break :inkling;
++            srv.think_close = try a.dupe(u32, &.{ end, model, reply });
++            srv.think_close_end = end;
+         }
+         srv.info.thinking_applicable = srv.close_id != null;
+         srv.info.thinking_switch = try @import("prompt.zig").thinkingSwitch(srv);
+-- 
+2.56.1
+
