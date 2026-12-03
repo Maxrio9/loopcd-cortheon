@@ -41,7 +41,7 @@ Pairing **Gated Cortheon** with **`LoopCD-Logits = 0.5`** improves overall accur
 ## Repository Structure
 
 - [`flash_forge/`](flash_forge) & [`cortheon/`](cortheon): Gated Cortheon orchestration engine (`hardware.py` scaling-curve parallelism gating, `stray_rescue.py`, `router.py` fast-path direct/reason/code routing, sandboxed TIR verification). Branch `cortheon-v2.6.0` ports this layer onto upstream `ashhart/Cortheon v2.6.0`.
-- [`patches/`](patches/README.md): Exported `git format-patch` stacks for TensorFold (`loopcd-logits/` 9-commit CUDA+server stack & `patch-0050-stray-calls/` `TF_INKLING2_STRAY_CALLS`).
+- [`patches/`](patches/README.md): Unified 5-commit `git format-patch` stack (`tensorfold-v5-sm-aware/` on TensorFold `f69e94bd4`) combining Wave A/B/C kernels, SM-aware EXL3 + Inkling2 optimization, opt-in decode MoE pruning, adaptive LoopCD-Logits, and Patch 0050 (`TF_INKLING2_STRAY_CALLS`).
 - [`scripts/`](scripts): Parameterized evaluation runners (`desktop_suite.py`, `cortheon_spark_hillclimb.py`, `stage3_gates_and_probe.py`, `spark_runner.py`) and paired-stats aggregator (`scripts/analyze_loopcd_cortheon.py`).
 - [`results/`](results): Raw validated JSONL/JSON receipts (`desktop_d1_agents/`, `desktop_d2_cortheon_4way/`, `desktop_d2_open_ended_16k/`, `desktop_d3_cortheon_hc/`, `desktop_d4_v26_ab/`, `spark_stage3_gates_probes/`, plus upstream Cortheon reference ledgers).
 - [`tests/`](tests): Unit tests covering Gated Cortheon routing, stray-call rescue, CodeForge, ReasonForge, and statistical parity.

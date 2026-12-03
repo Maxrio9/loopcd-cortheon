@@ -1,0 +1,528 @@
+From 946a50921a4ddacb3b85463e9f087aae2d8bb385 Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 15:53:41 +0100
+Subject: [PATCH 3/5] exl3+inkling2: SM-aware split-K & seg_wc occupancy,
+ __byte_perm, short-expert red_fast
+
+---
+ zig/kernels/cuda/exl3_decode.cuh              |   2 +-
+ zig/kernels/cuda/exl3_grouped_short.cuh       |  27 ++++-
+ zig/kernels/cuda/inkling2/exl3_batch.cu       |   2 +-
+ zig/src/cuda/exl3.zig                         | 110 +++++++++++++++---
+ zig/src/cuda/exl3_dense_test.zig              |  46 ++++++++
+ zig/src/cuda/exl3_experts.zig                 |   6 +-
+ zig/src/cuda/exl3_groups.zig                  |   8 +-
+ zig/src/families/inkling2/loop_math_cuda.zig  |  13 +++
+ zig/src/families/inkling2/loop_round.zig      |   6 +-
+ .../platform/environment_inkling2_prompt.zig  |   3 +
+ zig/src/platform/environment_test.zig         |   8 ++
+ 11 files changed, 210 insertions(+), 21 deletions(-)
+
+diff --git a/zig/kernels/cuda/exl3_decode.cuh b/zig/kernels/cuda/exl3_decode.cuh
+index 031c444ca..6134ae3ef 100644
+--- a/zig/kernels/cuda/exl3_decode.cuh
++++ b/zig/kernels/cuda/exl3_decode.cuh
+@@ -92,7 +92,7 @@ __device__ __forceinline__ uint32_t decode2(uint32_t s0, uint32_t s1) {
+         const uint32_t x0 = s0 * 0x83DCD12Du, x1 = s1 * 0x83DCD12Du;
+         const uint32_t h0 = __dp4a(x0, 0x01010101u, 0x6400u);    // fp16 bits of 1024 + the byte sum
+         const uint32_t h1 = __dp4a(x1, 0x01010101u, 0x6400u);
+-        const uint32_t hh = (h0 & 0xffffu) | (h1 << 16);
++        const uint32_t hh = __byte_perm(h0, h1, 0x5410u);
+         const half2 r = __hfma2(*reinterpret_cast<const half2*>(&hh), __half2half2(__ushort_as_half(0x1eee)),
+                                 __half2half2(__ushort_as_half(0xc931)));
+         return *reinterpret_cast<const uint32_t*>(&r);
+diff --git a/zig/kernels/cuda/exl3_grouped_short.cuh b/zig/kernels/cuda/exl3_grouped_short.cuh
+index 91962b002..895ccd18d 100644
+--- a/zig/kernels/cuda/exl3_grouped_short.cuh
++++ b/zig/kernels/cuda/exl3_grouped_short.cuh
+@@ -96,12 +96,12 @@ __device__ __forceinline__ void grouped_short(const GroupedArgs a, int item, int
+         x = (mat ? a.x1 : a.x0) + (size_t)row * a.k + kt0 * 16 + 2 * t;
+     }
+     float acc[SHORT_NT][4] = {};
+-    constexpr int COLS = SHORT_NT * 16;
+     // Pad the member stride so the ordered K reduction can read by column.
+     constexpr int HALF_NT = SHORT_NT / 2, HALF_COLS = HALF_NT * 16;
+     __shared__ __align__(16) union {
+         uint32_t stages[SHORT_WARPS][SHORT_NT * tile_words<8>()];
+         float red[SHORT_WARPS][HALF_COLS][SHORT_ROWS + 1];
++        float red_fast[SHORT_WARPS][2][SHORT_NT * 16];
+     } sh;
+     if constexpr (Vector) {
+         uint32_t* stage = sh.stages[warp];
+@@ -139,6 +139,31 @@ __device__ __forceinline__ void grouped_short(const GroupedArgs a, int item, int
+         }
+     }
+ 
++    if (count <= 2) {
++        __syncthreads();
++        if (t == 0) {
++#pragma unroll
++            for (int j = 0; j < SHORT_NT; ++j) {
++                const int c = j * 16 + g;
++                sh.red_fast[warp][0][c] = acc[j][0];
++                sh.red_fast[warp][0][c + 8] = acc[j][2];
++                if (count == 2) {
++                    sh.red_fast[warp][1][c] = acc[j][1];
++                    sh.red_fast[warp][1][c + 8] = acc[j][3];
++                }
++            }
++        }
++        __syncthreads();
++        const int col = threadIdx.x;
++        for (int m = 0; m < count; ++m) {
++            const float sum = sh.red_fast[0][m][col] + sh.red_fast[1][m][col]
++                            + sh.red_fast[2][m][col] + sh.red_fast[3][m][col];
++            const int row = a.members[first + m];
++            a.z[(((size_t)mat * a.sk + split) * a.p + row) * a.n + nt0 * 16 + col] = sum;
++        }
++        return;
++    }
++
+ #pragma unroll
+     for (int half_j = 0; half_j < 2; ++half_j) {
+         __syncthreads();
+diff --git a/zig/kernels/cuda/inkling2/exl3_batch.cu b/zig/kernels/cuda/inkling2/exl3_batch.cu
+index 9b12ceb1c..b0fa7c9fd 100644
+--- a/zig/kernels/cuda/inkling2/exl3_batch.cu
++++ b/zig/kernels/cuda/inkling2/exl3_batch.cu
+@@ -8,7 +8,7 @@ extern "C" __global__ void tf_exl3_grouped_short_2(tf_exl3::GroupedArgs a) {
+     tf_exl3::grouped_short(a, blockIdx.x, blockIdx.y, blockIdx.z);
+ }
+ 
+-extern "C" __global__ void __launch_bounds__(128, 3) tf_exl3_x3ld_8(tf_exl3::GroupedArgs a) {
++extern "C" __global__ void __launch_bounds__(128, 4) tf_exl3_x3ld_8(tf_exl3::GroupedArgs a) {
+     tf_exl3::grouped_short<true>(a, blockIdx.x, blockIdx.y, blockIdx.z);
+ }
+ 
+diff --git a/zig/src/cuda/exl3.zig b/zig/src/cuda/exl3.zig
+index ccf3b1476..693635098 100644
+--- a/zig/src/cuda/exl3.zig
++++ b/zig/src/cuda/exl3.zig
+@@ -79,7 +79,15 @@ pub const Pick = union(enum) { wc: usize, mpg: usize, linear: usize };
+ 
+ /// matmul's choice for m rows of `w` (null: no kernel for its width); a family's fixed plan keeps the linear.
+ pub fn pick(w: Weight, m: usize, midm: bool, use_wc: bool, min_rows: usize) ?Pick {
+-    const p = planOf(w);
++    return pickForDecodeWithMin(w, m, midm, use_wc, min_rows, 0, 0);
++}
++
++pub fn pickForDecode(w: Weight, m: usize, midm: bool, use_wc: bool, min_rows: usize, sms: usize) ?Pick {
++    return pickForDecodeWithMin(w, m, midm, use_wc, min_rows, sms, 0);
++}
++
++pub fn pickForDecodeWithMin(w: Weight, m: usize, midm: bool, use_wc: bool, min_rows: usize, sms: usize, min_tiles_override: usize) ?Pick {
++    const p = if (m <= 16) planOfForDecodeWithMin(w, sms, min_tiles_override) else planOf(w);
+     const idx = variantIndex(w.halves, w.codebook, p.wk) orelse return null;
+     if (!midm or w.sk != 0) return .{ .linear = idx };
+     if (use_wc) if (wcPick(w, m, p.sk, p.wk, min_rows)) |wi| return .{ .wc = wi };
+@@ -88,8 +96,11 @@ pub fn pick(w: Weight, m: usize, midm: bool, use_wc: bool, min_rows: usize) ?Pic
+     return .{ .linear = idx };
+ }
+ 
++/// A projection's launch parameters: split-K splits and warps per block.
++pub const LaunchPlan = struct { sk: u32, wk: u32 };
++
+ /// What one shape launches, from the shape alone so a row's bits never depend on the row count (linear.py plan).
+-pub fn plan(k: usize, n: usize, blocks: usize, min_tiles: usize) struct { sk: u32, wk: u32 } {
++pub fn plan(k: usize, n: usize, blocks: usize, min_tiles: usize) LaunchPlan {
+     const kt = k / 16;
+     const nb = n / 128;
+     var sk: usize = 1;
+@@ -151,12 +162,45 @@ pub const Weight = struct {
+ };
+ 
+ /// A weight's launch: the family's fixed (sk, wk) when given, else plan()'s; either is the shape's alone.
+-pub fn planOf(w: Weight) struct { sk: u32, wk: u32 } {
++pub fn planOf(w: Weight) LaunchPlan {
+     if (w.sk != 0) return .{ .sk = w.sk, .wk = w.wk };
+     const p = plan(w.k, w.n, 192, 8);
+     return .{ .sk = p.sk, .wk = p.wk };
+ }
+ 
++pub fn planParamsForSms(sms: usize, min_tiles_override: usize) struct { blocks: usize, min_tiles: usize } {
++    if (sms <= 64) {
++        return .{ .blocks = 192, .min_tiles = if (min_tiles_override != 0) min_tiles_override else 8 };
++    }
++    const blocks: usize = @max(@as(usize, 192), sms * 2);
++    const auto_min: usize = if (sms >= 144) 3 else 4;
++    return .{ .blocks = blocks, .min_tiles = if (min_tiles_override != 0) min_tiles_override else auto_min };
++}
++
++/// Narrow-decode (m <= 16) SM-aware split-K plan bounded so zBytes(m <= 16) never exceeds reserveBytes(128).z.
++pub fn planOfForDecode(w: Weight, sms: usize) LaunchPlan {
++    return planOfForDecodeWithMin(w, sms, 0);
++}
++
++pub fn planOfForDecodeWithMin(w: Weight, sms: usize, min_tiles_override: usize) LaunchPlan {
++    const base = planOf(w);
++    if (w.sk != 0 or base.sk <= 1 or sms == 0) return base;
++    if (sms <= 64 and min_tiles_override == 0) return base;
++    const cfg = planParamsForSms(sms, min_tiles_override);
++    const p = plan(w.k, w.n, cfg.blocks, cfg.min_tiles);
++    if (p.wk != base.wk) return base;
++    const max_sk: u32 = base.sk * 8; // guarantees p.sk * 16 <= base.sk * 128 (zero extra z scratch)
++    return .{ .sk = @min(p.sk, max_sk), .wk = p.wk };
++}
++
++fn multiprocessorCount(d: *const Driver) usize {
++    var dev: abi.Device = 0;
++    var sms: c_int = 0;
++    if (d.api.cuCtxGetDevice(&dev) != abi.success) return 0;
++    if (d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev) != abi.success or sms <= 0) return 0;
++    return @intCast(sms);
++}
++
+ /// Whether the current context's device takes programmatic dependent launches (compute capability 9.0 or newer).
+ fn dependentLaunches(d: *const Driver) bool {
+     var dev: abi.Device = 0;
+@@ -183,6 +227,12 @@ pub const Linear = struct {
+     midm: bool = true,
+     /// The least rows the mid-M kernels and linear_wc take (the kernel contract: 1, proving their bits at every count).
+     min_rows: usize = 17,
++    /// Active device multiprocessor count, for narrow-decode split-K scaling without changing planner allocations.
++    sms: usize = 0,
++    /// Optional TF_EXL3_MIN_TILES override (0 = auto from SM count), read once at load.
++    min_tiles: u32 = 0,
++    /// Deterministic decode mode keeps the baseline split-K plan across all row counts.
++    stable_decode: bool = false,
+ 
+     pub fn load(d: *const Driver) !Linear {
+         if (!kernels.available) return error.BuiltWithoutKernels;
+@@ -204,6 +254,9 @@ pub const Linear = struct {
+         if ((d.currentCapability() catch 0) >= 120) l.segments = try groups.Segments.resolve(l.mod);
+         l.pdl = dependentLaunches(d); // sm_90 and newer; the kernels' waits compile to nothing below
+         if (platform.c.getenv("TF_EXL3_PDL")) |v| l.pdl = !std.mem.eql(u8, std.mem.span(v), "0");
++        l.sms = multiprocessorCount(d);
++        l.min_tiles = try platform.environment.read(u32, "TF_EXL3_MIN_TILES", 0);
++        l.stable_decode = try platform.environment.read(bool, "TF_INKLING2_DECODE_STABLE_ARITHMETIC", false);
+         return l;
+     }
+ 
+@@ -211,15 +264,39 @@ pub const Linear = struct {
+         l.mod.unload();
+     }
+ 
++    pub fn decodeSms(l: *const Linear, m: usize) usize {
++        return if (m <= 16 and !l.stable_decode) l.sms else 0;
++    }
++
++    pub fn decodeMinTiles(l: *const Linear, m: usize) usize {
++        return if (m <= 16 and !l.stable_decode) l.min_tiles else 0;
++    }
++
+     /// Shared bytes one call needs: WK * min(m, 8) * 128 floats of warp sums, at most 32 KB.
+     pub fn sharedBytes(w: Weight, m: usize) u32 {
+-        const p = planOf(w);
++        return sharedBytesForDecodeWithMin(w, m, 0, 0);
++    }
++
++    pub fn sharedBytesForDecode(w: Weight, m: usize, sms: usize) u32 {
++        return sharedBytesForDecodeWithMin(w, m, sms, 0);
++    }
++
++    pub fn sharedBytesForDecodeWithMin(w: Weight, m: usize, sms: usize, min_tiles_override: usize) u32 {
++        const p = if (m <= 16) planOfForDecodeWithMin(w, sms, min_tiles_override) else planOf(w);
+         return @intCast(p.wk * @min(m, 8) * 128 * 4);
+     }
+ 
+     /// Split partials one call needs (fp32 [sk, m, n]) when the plan splits K, else 0.
+     pub fn zBytes(w: Weight, m: usize) usize {
+-        const p = planOf(w);
++        return zBytesForDecodeWithMin(w, m, 0, 0);
++    }
++
++    pub fn zBytesForDecode(w: Weight, m: usize, sms: usize) usize {
++        return zBytesForDecodeWithMin(w, m, sms, 0);
++    }
++
++    pub fn zBytesForDecodeWithMin(w: Weight, m: usize, sms: usize, min_tiles_override: usize) usize {
++        const p = if (m <= 16) planOfForDecodeWithMin(w, sms, min_tiles_override) else planOf(w);
+         return if (p.sk > 1) @as(usize, p.sk) * m * w.n * 4 else 0;
+     }
+ 
+@@ -230,12 +307,16 @@ pub const Linear = struct {
+ 
+     /// y [m, n] = x [m, k] through the weight; `xh` is fp16 [m, k] scratch, `z` the split partials, `counters` zeroed.
+     pub fn matmul(l: *const Linear, s: Stream, w: Weight, x: u64, x_dtype: DType, m: usize, y: u64, y_dtype: DType, xh: u64, z: u64, counters: u64) !void {
++        return l.matmulWithSms(s, w, x, x_dtype, m, y, y_dtype, xh, z, counters, l.decodeSms(m), l.decodeMinTiles(m));
++    }
++
++    pub fn matmulWithSms(l: *const Linear, s: Stream, w: Weight, x: u64, x_dtype: DType, m: usize, y: u64, y_dtype: DType, xh: u64, z: u64, counters: u64, eff_sms: usize, eff_min: usize) !void {
+         // Shapes the loader admits (linear.py's k % 128 and n % 128, 1..128 rows) are returned errors here too.
+         if (m < 1 or m > 128) return error.Exl3Shape;
+         if (w.k % 128 != 0 or w.n % 128 != 0) return error.Exl3Shape;
+-        const p = planOf(w);
++        const p = if (m <= 16) planOfForDecodeWithMin(w, eff_sms, eff_min) else planOf(w);
+         if ((w.k / 16) % (p.sk * p.wk) != 0) return error.Exl3Shape;
+-        const how = pick(w, m, l.midm, l.use_wc, l.min_rows) orelse return error.UnsupportedExl3Width;
++        const how = pickForDecodeWithMin(w, m, l.midm, l.use_wc, l.min_rows, eff_sms, eff_min) orelse return error.UnsupportedExl3Width;
+         if (p.sk > 1 and z == 0) return error.Exl3Scratch;
+ 
+         var r: launch_.Args = .{};
+@@ -283,13 +364,13 @@ pub const Linear = struct {
+                 try launch_.launch(l.mpg[mi], .{
+                     .grid = .{ .x = @intCast(w.n / 128 * ((m + rg - 1) / rg)), .y = p.sk, .z = 1 },
+                     .block = .{ .x = @intCast(p.wk * 32), .y = 1, .z = 1 },
+-                    .shared = sharedBytes(w, m),
++                    .shared = sharedBytesForDecodeWithMin(w, m, eff_sms, eff_min),
+                 }, s, &args);
+             },
+             .linear => |idx| try launch_.launch(l.fns[idx], .{
+                 .grid = .{ .x = @intCast(w.n / 128 * p.sk), .y = 1, .z = 1 },
+                 .block = .{ .x = @intCast(p.wk * 32), .y = 1, .z = 1 },
+-                .shared = sharedBytes(w, m),
++                .shared = sharedBytesForDecodeWithMin(w, m, eff_sms, eff_min),
+                 .pdl = l.pdl, // prefetches its weights, then waits for the rotation
+             }, s, &args),
+         }
+@@ -377,7 +458,7 @@ pub const Dense = struct {
+         const seg = de.lin.segments orelse return false;
+         if (de.implementation != .reference or rows == 0 or rows > groups.segment_rows or !groups.segmentable(ws)) return false;
+         const sc = try de.allocateGroup(s, groupBytesAt(&ws, rows, rows));
+-        try seg.run(s, ws, xs, ys, rows, sc, de.lin.pdl);
++        try seg.run(s, ws, xs, ys, rows, sc, de.lin.pdl, de.lin.decodeSms(rows));
+         return true;
+     }
+ 
+@@ -460,8 +541,11 @@ pub const Dense = struct {
+     }
+ 
+     fn blocks(de: *Dense, s: Stream, w: Weight, x: u64, x_dtype: DType, rows: usize, y: u64, y_dtype: DType) !void {
+-        const p = planOf(w);
+-        const z: u64 = if (p.sk > 1) try de.scratch(&de.z, Linear.zBytes(w, 128)) else 0;
++        const eff_sms = de.lin.decodeSms(rows);
++        const eff_min = de.lin.decodeMinTiles(rows);
++        const p = planOfForDecodeWithMin(w, eff_sms, eff_min);
++        const z_need = if (eff_sms != 0) Linear.zBytesForDecodeWithMin(w, rows, eff_sms, eff_min) else Linear.zBytes(w, 128);
++        const z: u64 = if (p.sk > 1) try de.scratch(&de.z, z_need) else 0;
+         const counters = try de.grownCounters(s, Linear.counterBytes(w));
+         const xe: u64 = if (x_dtype == .f32) 4 else 2;
+         const ye: u64 = if (y_dtype == .f32) 4 else 2;
+@@ -469,7 +553,7 @@ pub const Dense = struct {
+         while (r < rows) : (r += 128) {
+             const m = @min(rows - r, 128);
+             const xh = try de.scratch(&de.xh, m * w.k * 2);
+-            try de.lin.matmul(s, w, x + @as(u64, r) * w.k * xe, x_dtype, m, y + @as(u64, r) * w.n * ye, y_dtype, xh, z, counters);
++            try de.lin.matmulWithSms(s, w, x + @as(u64, r) * w.k * xe, x_dtype, m, y + @as(u64, r) * w.n * ye, y_dtype, xh, z, counters, eff_sms, eff_min);
+         }
+     }
+ };
+diff --git a/zig/src/cuda/exl3_dense_test.zig b/zig/src/cuda/exl3_dense_test.zig
+index 9c5f86fdf..57eda3bf4 100644
+--- a/zig/src/cuda/exl3_dense_test.zig
++++ b/zig/src/cuda/exl3_dense_test.zig
+@@ -122,3 +122,49 @@ test "pinnedColumns launches the parent's plan where columns plans its own shape
+     try std.testing.expectError(error.Exl3Shape, whole.pinnedColumns(64, 128));
+     try std.testing.expectError(error.Exl3Shape, whole.pinnedColumns(12160, 256));
+ }
++
++test "SM-aware narrow-decode split-K preserves Spark defaults, scales high-SM occupancy, and adds zero VRAM" {
++    const groups = @import("exl3_groups.zig");
++    const shapes = [_]Weight{
++        weight(2304, 4096, 12), // global q
++        weight(2304, 512, 12), // global k/v
++        weight(4096, 2304, 12), // global o
++        weight(2304, 3072, 12), // local q
++        weight(2304, 1024, 12), // local k/v
++        weight(3072, 2304, 12), // local o
++    };
++    const global_o = shapes[2];
++    const local_o = shapes[5];
++
++    // Spark (48 SMs) and offline planner (sms=0) stay untouched at (192, 8).
++    for ([_]usize{ 0, 48 }) |sms| {
++        try expectEqual(@as(u32, 8), exl3.planOfForDecode(global_o, sms).sk);
++        try expectEqual(@as(u32, 4), exl3.planOfForDecode(local_o, sms).sk);
++    }
++
++    // RTX PRO 4500 (82 SMs) and 4090 (128 SMs) scale global_o -> 16 and local_o -> 8.
++    for ([_]usize{ 82, 128 }) |sms| {
++        try expectEqual(@as(u32, 16), exl3.planOfForDecode(global_o, sms).sk);
++        try expectEqual(@as(u32, 8), exl3.planOfForDecode(local_o, sms).sk);
++    }
++
++    // RTX 5090 (170 SMs) and RTX PRO 6000 (188 SMs) scale both o_proj shapes -> 16 splits (288 CTAs).
++    for ([_]usize{ 170, 188 }) |sms| {
++        try expectEqual(@as(u32, 16), exl3.planOfForDecode(global_o, sms).sk);
++        try expectEqual(@as(u32, 16), exl3.planOfForDecode(local_o, sms).sk);
++    }
++
++    // Zero-VRAM-growth invariant across every Mini projection shape and GPU tier.
++    for (shapes) |w| {
++        const cap = exl3.Dense.reserveBytes(w).z;
++        for ([_]usize{ 0, 48, 82, 128, 170, 188 }) |sms| {
++            try std.testing.expect(exl3.Linear.zBytesForDecode(w, 16, sms) <= cap);
++        }
++    }
++
++    // seg_wc_1 (56 CTAs on Mini) keeps rows>=4 on Spark (48 SMs) and skips <=16 rows when SMs > 56.
++    try expectEqual(@as(usize, 4), groups.segWcMinRows(0, 56));
++    try expectEqual(@as(usize, 4), groups.segWcMinRows(48, 56));
++    try expectEqual(@as(usize, 17), groups.segWcMinRows(82, 56));
++    try expectEqual(@as(usize, 17), groups.segWcMinRows(188, 56));
++}
+diff --git a/zig/src/cuda/exl3_experts.zig b/zig/src/cuda/exl3_experts.zig
+index 298a7540a..f522b64d3 100644
+--- a/zig/src/cuda/exl3_experts.zig
++++ b/zig/src/cuda/exl3_experts.zig
+@@ -1,5 +1,6 @@
+ //! The EXL3 routed experts (exl3/experts.cu's device code): the group, the grouped GEMMs, the epilogues.
+ const std = @import("std");
++const platform = @import("sys");
+ const driver = @import("driver.zig");
+ const module = @import("module.zig");
+ const launch_ = @import("launch.zig");
+@@ -189,6 +190,7 @@ pub const Experts = struct {
+     plan_rotate: Function = undefined,
+     plan_finish: Function = undefined,
+     plan_finish_after: Function = undefined, // the same, the clamp on silu's output (experts.Layer.after: Ling)
++    gate_sk_override: u32 = 0,
+ 
+     pub const VectorLoads = struct {
+         rot: Function,
+@@ -234,6 +236,7 @@ pub const Experts = struct {
+         e.capped = try e.mod.function("tf_exl3_gateup_capped");
+         e.down_combine = try e.mod.function("tf_exl3_down_combine");
+         e.down_combine_rows = e.mod.function("tf_ink2_exl3_down_combine_rows") catch null;
++        e.gate_sk_override = try platform.environment.read(u32, "TF_INKLING2_MOE_GATE_SK", 0);
+         return e;
+     }
+ 
+@@ -298,7 +301,8 @@ pub const Experts = struct {
+         const maxm_a: i32 = if (items) i32d(tile) else i32d(rows);
+         const use_vector = items and it.?.vector and resident == null and rows <= 128 and l.act_mode == 3 and
+             l.codebook == .mul1 and (tile == 8 or tile == 16 or tile == 32);
+-        const gate_sk: u32 = if (use_vector and tile >= 16 and d % (16 * 4 * 2) == 0) 2 else g_sk;
++        const gate_sk_ov: u32 = if (use_vector and tile == 8) e.gate_sk_override else 0;
++        const gate_sk: u32 = if (gate_sk_ov != 0 and gate_sk_ov <= g_sk and d % (16 * @as(usize, gate_sk_ov) * 4) == 0) gate_sk_ov else if (use_vector and tile >= 16 and d % (16 * 4 * 2) == 0) 2 else g_sk;
+         const vector = if (use_vector) e.x3ld else null;
+         const k8 = items and it.?.k8;
+         const proj = if (items and it.?.f16acc and tile == 32 and l.act_mode == 3 and e.f16acc != null) e.f16acc.? else if (vector) |v| (if (k8 and tile == 8) (v.projection_k8[0] orelse v.projection[0]) else if (k8 and tile == 16) (v.projection_k8[1] orelse v.projection[1]) else if (k8 and tile == 32) (v.projection_k8[2] orelse v.projection[2]) else v.projection[if (tile == 8) 0 else if (tile == 16) 1 else 2]) else if (resident) |r| r.down.function else switch (tile) {
+diff --git a/zig/src/cuda/exl3_groups.zig b/zig/src/cuda/exl3_groups.zig
+index e9dadfa60..5a259e5bb 100644
+--- a/zig/src/cuda/exl3_groups.zig
++++ b/zig/src/cuda/exl3_groups.zig
+@@ -55,6 +55,10 @@ const LinearArgsC = extern struct { xh: u64, t: u64, stride_k: i64, stride_nb: i
+ const GroupArgsC = extern struct { l: [3]LinearArgsC, ends: [3]i32 };
+ const RotGroupC = extern struct { x: u64, suh: [3]u64, xh: [3]u64, x_dtype: i32, m: i32, k: i32 };
+ 
++pub fn segWcMinRows(sms: usize, total_nb: usize) usize {
++    return if (sms > total_nb) 17 else 4;
++}
++
+ pub const segment_rows = 64;
+ pub const Segments = struct {
+     rot: Function,
+@@ -80,7 +84,7 @@ pub const Segments = struct {
+         };
+     }
+ 
+-    pub fn run(seg: Segments, s: Stream, ws: [4]Weight, xs: [4]u64, ys: [4]u64, rows: usize, sc: GroupScratch, pdl: bool) !void {
++    pub fn run(seg: Segments, s: Stream, ws: [4]Weight, xs: [4]u64, ys: [4]u64, rows: usize, sc: GroupScratch, pdl: bool, sms: usize) !void {
+         var rot: RotTable = undefined;
+         var linears: LinearTable = undefined;
+         var ends: [4]i32 = undefined;
+@@ -124,7 +128,7 @@ pub const Segments = struct {
+             .pdl = pdl,
+         }, s, &ra);
+         const wk = planOf(ws[0]).wk;
+-        if (rows >= 4 and wk == 4) {
++        if (rows >= segWcMinRows(sms, total_nb) and wk == 4) {
+             const wi: usize = if (rows <= 16) 0 else if (rows <= 32) 1 else 2;
+             const sh: u32 = if (rows <= 16) 8192 else if (rows <= 32) 16384 else 32768;
+             if (seg.wc[wi]) |f| {
+diff --git a/zig/src/families/inkling2/loop_math_cuda.zig b/zig/src/families/inkling2/loop_math_cuda.zig
+index c7f37205b..1015be147 100644
+--- a/zig/src/families/inkling2/loop_math_cuda.zig
++++ b/zig/src/families/inkling2/loop_math_cuda.zig
+@@ -68,12 +68,24 @@ pub const Kernels = struct {
+     round_bf16_fn: cuda.Function,
+     logit_params_fn: cuda.Function,
+     logit_apply_fn: cuda.Function,
++    gate_split: bool = true,
++
++    fn deviceSms(d: *const cuda.Driver) usize {
++        var dev: cuda.abi.Device = 0;
++        var sms: c_int = 0;
++        if (d.api.cuCtxGetDevice(&dev) != cuda.abi.success) return 0;
++        if (d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev) != cuda.abi.success or sms <= 0) return 0;
++        return @intCast(sms);
++    }
+ 
+     pub fn load(d: *const cuda.Driver) !Kernels {
+         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
+         var mod = try cuda.Module.load(d, cuda.kernels.inkling2_loop_math);
+         errdefer mod.unload();
+         const sm = try d.currentCapability();
++        const sms = deviceSms(d);
++        const auto_split = !(sm == 120 and sms >= 120);
++        const gate_split = try @import("sys").environment.read(bool, "TF_INKLING2_GATE_SPLIT", auto_split);
+         const tiled = sm >= 120;
+         const loop_tc = sm >= 80 and try @import("sys").environment.read(bool, "TF_INKLING2_LOOP_TC", true);
+         const loop_tc_r1 = loop_tc and try @import("sys").environment.read(bool, "TF_INKLING2_LOOP_TC_R1", true);
+@@ -111,6 +123,7 @@ pub const Kernels = struct {
+             .round_bf16_fn = try mod.function("tf_ink2_loop_round_bf16"),
+             .logit_params_fn = try mod.function("tf_ink2_loop_logit_params"),
+             .logit_apply_fn = try mod.function("tf_ink2_loop_logit_apply"),
++            .gate_split = gate_split,
+         };
+     }
+ 
+diff --git a/zig/src/families/inkling2/loop_round.zig b/zig/src/families/inkling2/loop_round.zig
+index e38bf0cad..2ba4feb56 100644
+--- a/zig/src/families/inkling2/loop_round.zig
++++ b/zig/src/families/inkling2/loop_round.zig
+@@ -400,7 +400,8 @@ fn executePromptImpl(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+                     };
+                 }
+                 // The head's logits buffer (round_rows x vocab FP32) is idle inside the layers: the split gate's values.
+-                try loop_math.gateNormRoles(&k.loop, f, s, args, @intCast(rows), c.eps, m.s.logits);
++                const use_split = k.loop.gate_split or rows > 16;
++                try loop_math.gateNormRoles(&k.loop, f, s, args, @intCast(rows), c.eps, if (use_split) m.s.logits else 0);
+             } else {
+                 if (nq == 3) {
+                     try loop_math.ar(&k.loop, s, m.arBlocks(blocks, partial, query, m.s.raw, 3, true, rows));
+@@ -802,7 +803,8 @@ fn convResidual(m: *Model, k: *Kernels, s: cuda.Stream, parts: []const Part, vis
+ fn gateNorm(m: *Model, k: *Kernels, s: cuda.Stream, ctl: @import("loop_weights.zig").Controller, state: u64, message: u64, norm: u64, out: u64, rows: usize) !void {
+     const c = m.w.c.text;
+     // Decode-width rows: the split up/norm launches with the idle logits buffer as scratch (rows x 2304 FP32).
+-    if (rows <= 128 and c.hidden == 2304) return loop_math.gateNorm(&k.loop, s, state, message, ctl.down, ctl.forget, ctl.gain, m.s.zeta, norm, out, rows, c.eps, m.s.logits);
++    const use_split = k.loop.gate_split or rows > 16;
++    if (rows <= 128 and c.hidden == 2304) return loop_math.gateNorm(&k.loop, s, state, message, ctl.down, ctl.forget, ctl.gain, m.s.zeta, norm, out, rows, c.eps, if (use_split) m.s.logits else 0);
+     try loop_math.gate(&k.loop, s, state, message, ctl.down, ctl.forget, ctl.gain, m.s.zeta, m.s.gate_inputs, state, rows, c.hidden, c.eps);
+     try ops.mix(&k.glue, s, m.mixArgs(&.{}, state, 0, .{ norm, norm, norm }, out, 1, false, rows));
+ }
+diff --git a/zig/src/platform/environment_inkling2_prompt.zig b/zig/src/platform/environment_inkling2_prompt.zig
+index ddcfc30e1..56f172971 100644
+--- a/zig/src/platform/environment_inkling2_prompt.zig
++++ b/zig/src/platform/environment_inkling2_prompt.zig
+@@ -14,4 +14,7 @@ pub const rules = [_]Rule{
+     .{ .name = "TF_INKLING2_DFLASH2_BV_FULL", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; full-vocabulary Block Verification when top_k is off)" },
+     .{ .name = "TF_INKLING2_DFLASH2_BV_STATS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; log Block Verification vs keyed-race acceptance stats)" },
+     .{ .name = "TF_INKLING2_PROFILE_ROUND", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; log per-stage CUDA event breakdown on warmup width=8)" },
++    .{ .name = "TF_EXL3_MIN_TILES", .scope = .cuda, .kind = .u32, .only = &.{ 0, 2, 3, 4, 6, 8 }, .forms = "0, 2, 3, 4, 6, or 8 (default 0 auto from SM count; min K tiles per warp in EXL3 decode split-K)" },
++    .{ .name = "TF_INKLING2_GATE_SPLIT", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default auto: 0 on sm_120 >= 120 SMs, 1 on Spark/others; split decode gate up/norm)" },
++    .{ .name = "TF_INKLING2_MOE_GATE_SK", .scope = .cuda, .kind = .u32, .only = &.{ 0, 1, 2, 4 }, .forms = "0, 1, 2, or 4 (default 0 auto; Mini decode MoE gate/up split-K)" },
+ };
+diff --git a/zig/src/platform/environment_test.zig b/zig/src/platform/environment_test.zig
+index 29fe9d1f7..feba668a0 100644
+--- a/zig/src/platform/environment_test.zig
++++ b/zig/src/platform/environment_test.zig
+@@ -104,6 +104,14 @@ const valid = [_]Case{
+     .{ .name = "TF_INKLING2_DFLASH2_BV_FULL", .raw = "1", .n = 1 },
+     .{ .name = "TF_INKLING2_DFLASH2_BV_STATS", .raw = "0", .n = 0 },
+     .{ .name = "TF_INKLING2_DFLASH2_BV_STATS", .raw = "1", .n = 1 },
++    .{ .name = "TF_INKLING2_PROFILE_ROUND", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_PROFILE_ROUND", .raw = "1", .n = 1 },
++    .{ .name = "TF_EXL3_MIN_TILES", .raw = "0", .n = 0 },
++    .{ .name = "TF_EXL3_MIN_TILES", .raw = "3", .n = 3 },
++    .{ .name = "TF_INKLING2_GATE_SPLIT", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_GATE_SPLIT", .raw = "1", .n = 1 },
++    .{ .name = "TF_INKLING2_MOE_GATE_SK", .raw = "0", .n = 0 },
++    .{ .name = "TF_INKLING2_MOE_GATE_SK", .raw = "2", .n = 2 },
+     .{ .name = "TF_INKLING2_EXPERT_SENTINEL", .raw = "1", .n = 1 },
+     .{ .name = "TF_INKLING2_FP8_TARGET_HEAD", .raw = "1", .n = 1 },
+     .{ .name = "TF_INKLING2_VERIFY_CAP", .raw = "1", .n = 1 },
+-- 
+2.56.1
+

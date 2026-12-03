@@ -1,21 +1,20 @@
-# TensorFold Engine Patch Stacks
+# TensorFold Engine Patch Stack (`v5` SM-Aware)
 
-These patch stacks add **adaptive LoopCD-Logits** (`think_close` / repetition suppression + thinking budget enforcement) and **Patch 0050 (`TF_INKLING2_STRAY_CALLS`)** stray tool-call rescue onto [TensorFold](https://github.com/ashhart/TensorFold).
+This directory contains the unified `git format-patch` stack targeting [TensorFold](https://github.com/ashhart/TensorFold) commit `f69e94bd4` (`tensorfold-v5-sm-aware/`).
 
-## 1. `loopcd-logits/` (9 commits)
-- **Base commit:** `353717987` (`tag: inkling2-mini-exl3-v2`)
-- **Tip commit:** `8ee246912`
-- Apply onto a clean TensorFold tree at base `353717987`:
-  ```bash
-  git checkout 353717987
-  git am patches/loopcd-logits/*.patch
-  ```
+Upstream `f69e94bd4` already includes the adaptive LoopCD-Logits stack (`INKLING_THINK_CLOSE_NOTE`, control-token shielding, skip-ref-head, batched ref+final head, 2-pass online softmax, and vectorized CUDA kernels) that previously lived in `patches/loopcd-logits/`. The standalone `patches/patch-0050-stray-calls/` patch is now included as commit `0005` in this unified series.
 
-## 2. `patch-0050-stray-calls/` (1 commit)
-- **Base commit:** `f69e94bd4` (`inkling2-mini-decode-hill`)
-- **Commit:** `27c01422d` (`inkling2: port Patch 0050 stray-call rescue (TF_INKLING2_STRAY_CALLS)`)
-- Apply onto `f69e94bd4` (or cherry-pick / `git am`):
-  ```bash
-  git checkout f69e94bd4
-  git am patches/patch-0050-stray-calls/*.patch
-  ```
+## `tensorfold-v5-sm-aware/` (base: `f69e94bd4`)
+
+1. `0001-stack-cherry-pick-Wave-A-B-C-decode-prefill-kernels.patch` — `stack: cherry-pick Wave A/B/C decode & prefill kernels`
+2. `0002-prof-add-zero-overhead-TF_INKLING2_PROFILE_ROUND-CUD.patch` — `prof: add zero-overhead TF_INKLING2_PROFILE_ROUND CUDA timer`
+3. `0003-exl3-inkling2-SM-aware-split-K-seg_wc-occupancy-__by.patch` — `exl3+inkling2: SM-aware split-K & seg_wc occupancy, __byte_perm, short-expert red_fast`
+4. `0004-inkling2-add-opt-in-experimental-decode-MoE-pruning-.patch` — `inkling2: add opt-in experimental decode MoE pruning (default off)`
+5. `0005-inkling2-port-Patch-0050-stray-call-rescue-TF_INKLIN.patch` — `inkling2: port Patch 0050 stray-call rescue (TF_INKLING2_STRAY_CALLS)`
+
+## Applying
+
+```bash
+git checkout f69e94bd4
+git am /path/to/loopcd-cortheon/patches/tensorfold-v5-sm-aware/*.patch
+```

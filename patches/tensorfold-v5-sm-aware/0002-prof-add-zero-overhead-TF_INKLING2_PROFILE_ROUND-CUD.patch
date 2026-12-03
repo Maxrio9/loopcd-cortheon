@@ -1,0 +1,600 @@
+From 548fa1a894d893914c11987984e139406de04901 Mon Sep 17 00:00:00 2001
+From: Maxrio9 <70799635+Maxrio9@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 13:20:28 +0100
+Subject: [PATCH 2/5] prof: add zero-overhead TF_INKLING2_PROFILE_ROUND CUDA
+ timer
+
+---
+ zig/src/cuda/exl3_experts.zig                 |  24 +++
+ zig/src/families/inkling2/dflash2_cuda.zig    |  53 +++++++
+ zig/src/families/inkling2/loop_backend.zig    |  43 ++++++
+ .../families/inkling2/loop_exl3_experts.zig   |  21 ++-
+ zig/src/families/inkling2/loop_round.zig      | 145 +++++++++++++++++-
+ .../platform/environment_inkling2_prompt.zig  |   1 +
+ 6 files changed, 279 insertions(+), 8 deletions(-)
+
+diff --git a/zig/src/cuda/exl3_experts.zig b/zig/src/cuda/exl3_experts.zig
+index ca193e1bc..298a7540a 100644
+--- a/zig/src/cuda/exl3_experts.zig
++++ b/zig/src/cuda/exl3_experts.zig
+@@ -85,6 +85,15 @@ pub fn plan(k: usize, n: usize, gateup: bool) !u32 {
+ }
+ 
+ /// One call's buffers (exl3/experts.py Scratch), laid out in scratch()'s order, each 256-byte aligned.
++pub const Prof = struct {
++    route_ms: f64 = 0,
++    rot_ms: f64 = 0,
++    gu_ms: f64 = 0,
++    act_ms: f64 = 0,
++    dn_ms: f64 = 0,
++    comb_ms: f64 = 0,
++};
++
+ pub const Scratch = struct {
+     xg: u64, // fp16 [P, D], the rotated gate inputs
+     xu: u64, // fp16 [P, D], the rotated up inputs
+@@ -244,6 +253,14 @@ pub const Experts = struct {
+ 
+     /// run() on an item plan (`it`): the grouped kernels in standard mode, the slot rows in `ey` (0: scratch y).
+     pub fn runWith(e: *const Experts, s: Stream, l: Layer, x: u64, x_stride: usize, x_dtype: DType, pick: u64, wts: u64, rows: usize, out: u64, sc: Scratch, ey: u64, it: ?Items) !void {
++        return e.runWithImpl(s, l, x, x_stride, x_dtype, pick, wts, rows, out, sc, ey, it, false, null);
++    }
++
++    pub fn runWithProf(e: *const Experts, s: Stream, l: Layer, x: u64, x_stride: usize, x_dtype: DType, pick: u64, wts: u64, rows: usize, out: u64, sc: Scratch, ey: u64, it: ?Items, ev: *[7]stream_.Event) !void {
++        return e.runWithImpl(s, l, x, x_stride, x_dtype, pick, wts, rows, out, sc, ey, it, true, ev);
++    }
++
++    fn runWithImpl(e: *const Experts, s: Stream, l: Layer, x: u64, x_stride: usize, x_dtype: DType, pick: u64, wts: u64, rows: usize, out: u64, sc: Scratch, ey: u64, it: ?Items, comptime prof: bool, ev: ?*[7]stream_.Event) !void {
+         const d = l.dims;
+         const w = l.width;
+         const slots = sc.slots;
+@@ -299,6 +316,7 @@ pub const Experts = struct {
+         const std_a: i32 = if (items) 1 else 0;
+         const skip_a: i32 = if (items) i32d(l.experts) else -1;
+ 
++        if (prof) try ev.?[0].record(s);
+         if (live_combine) {
+             try it.?.router.routeLive(s, pick, p, plan_experts, tile, it.?.plan);
+         } else if (items) {
+@@ -316,6 +334,7 @@ pub const Experts = struct {
+             try launch_.launch(e.group, .{ .grid = .{ .x = 1, .y = 1, .z = 1 }, .block = .{ .x = 1024, .y = 1, .z = 1 }, .shared = @intCast(rows * slots * 4) }, s, &a);
+         }
+ 
++        if (prof) try ev.?[1].record(s);
+         var r: launch_.Args = .{};
+         r.add(x);
+         r.add(i32d(x_stride));
+@@ -334,6 +353,7 @@ pub const Experts = struct {
+             .pdl = vector != null,
+         }, s, &r);
+ 
++        if (prof) try ev.?[2].record(s);
+         var g: launch_.Args = .{};
+         g.add(sc.xg);
+         g.add(sc.xu);
+@@ -363,6 +383,7 @@ pub const Experts = struct {
+             .pdl = vector != null,
+         }, s, &g);
+ 
++        if (prof) try ev.?[3].record(s);
+         var ep: launch_.Args = .{};
+         ep.add(sc.z);
+         ep.add(pick);
+@@ -383,6 +404,7 @@ pub const Experts = struct {
+             .pdl = vector != null,
+         }, s, &ep);
+ 
++        if (prof) try ev.?[4].record(s);
+         var dn: launch_.Args = .{};
+         dn.add(sc.xd);
+         dn.add(sc.xd);
+@@ -412,6 +434,7 @@ pub const Experts = struct {
+             .pdl = vector != null,
+         }, s, &dn);
+ 
++        if (prof) try ev.?[5].record(s);
+         var cb: launch_.Args = .{};
+         cb.add(sc.z);
+         cb.add(pick);
+@@ -429,6 +452,7 @@ pub const Experts = struct {
+             .grid = .{ .x = @intCast(rows), .y = @intCast(d / 128) },
+             .block = .{ .x = @intCast(32 * slots) },
+         }, s, &cb);
++        if (prof) try ev.?[6].record(s);
+     }
+ };
+ 
+diff --git a/zig/src/families/inkling2/dflash2_cuda.zig b/zig/src/families/inkling2/dflash2_cuda.zig
+index 14f6314ca..952a6df49 100644
+--- a/zig/src/families/inkling2/dflash2_cuda.zig
++++ b/zig/src/families/inkling2/dflash2_cuda.zig
+@@ -370,6 +370,16 @@ pub const Drafter = struct {
+         }, s, &args);
+     }
+ 
++    pub const DraftProf = struct {
++        layers_ms: f64 = 0,
++        head_ms: f64 = 0,
++        topk_map_ms: f64 = 0,
++        project_ms: f64 = 0,
++        select_ms: f64 = 0,
++        download_ms: f64 = 0,
++        total_ms: f64 = 0,
++    };
++
+     const Block = struct {
+         d: *Drafter,
+         m: *const engine.Model,
+@@ -378,6 +388,10 @@ pub const Drafter = struct {
+ 
+         fn run(ptr: *anyopaque, s: cuda.Stream) anyerror!void {
+             const b: *Block = @ptrCast(@alignCast(ptr));
++            return runImpl(b, s, false, null);
++        }
++
++        fn runImpl(b: *Block, s: cuda.Stream, comptime prof_on: bool, ev: ?*[7]cuda.Event) anyerror!void {
+             const d = b.d;
+             const a = d.scratch;
+             const k = &b.k.glue;
+@@ -386,6 +400,7 @@ pub const Drafter = struct {
+             const serial = session != null;
+             const batch = b.key.batch;
+             const rows = batch * block;
++            if (prof_on) try ev.?[0].record(s);
+             try ops.embed(k, s, a.walk, rows, b.m.w.embed, b.m.w.embed_norm, a.residual, h, target.eps);
+             for (d.w.layer, 0..) |l, i| {
+                 try d.convInput(k, s, l.input_norm, l.attention_conv, batch, serial);
+@@ -403,6 +418,7 @@ pub const Drafter = struct {
+             const tails = batch * n;
+             const x = if (serial or batch == 1) a.normed + h * 2 else a.conv;
+             if (!serial and batch > 1) try launch(d.tail, s, n, batch, 1, 256, .{ a.normed, x, @as(i32, h) });
++            if (prof_on) try ev.?[1].record(s);
+             const v = target.unpadded_vocab;
+             const hot = if (d.w.base != null) (if (d.w.hot != 0) d.w.hot else if (b.m.lazy_head) |head| head.hot else 0) else 0;
+             const map = if (d.w.hot != 0) d.w.hot_map else if (b.m.lazy_head) |head| head.row_map else 0;
+@@ -419,6 +435,7 @@ pub const Drafter = struct {
+                 try d.dense.rows(s, x, h, b.m.w.unembed, a.logits_f32, v, tails, v, h);
+                 try ops.tobf(k, s, a.logits_f32, tails, v, v, a.logits, v, 0, v);
+             }
++            if (prof_on) try ev.?[2].record(s);
+             try b.k.draws.topkRowsMode(s, a.logits, columns, w_.top_k, a.top_parts, a.top, tails, @import("sys").environment.read(bool, "TF_INKLING2_DFLASH2_TOP16_RADIX", true) catch true);
+             if (radixCheck()) {
+                 if (b.k.draws.topk_radix16_fn == null) return error.DFlash2RadixCheckUnavailable;
+@@ -429,7 +446,9 @@ pub const Drafter = struct {
+             if (hot != 0) try launch(d.map_top, s, (tails * w_.top_k + 255) / 256, 1, 1, 256, .{
+                 a.top, map, @as(i32, @intCast(tails)), @as(u32, @intCast(columns)),
+             });
++            if (prof_on) try ev.?[3].record(s);
+             try d.project(k, s, x, d.w.project, a.projected, tails, w_.rank, h);
++            if (prof_on) try ev.?[4].record(s);
+             if (!serial and b.key.sampled != 0) {
+                 try launch(d.stage_rules, s, 1, 1, 1, 32, .{
+                     a.inputs + @offsetOf(Inputs, "rule"), a.rules, @as(i32, @intCast(batch)),
+@@ -456,9 +475,43 @@ pub const Drafter = struct {
+                     );
+                 }
+             }
++            if (prof_on) try ev.?[5].record(s);
+         }
+     };
+ 
++    pub fn profileProposal(d: *Drafter, m: *const engine.Model, k: *const engine.Kernels, s: cuda.Stream, proposals: []const Proposal) !DraftProf {
++        const a = d.scratch;
++        const key = if (proposals.len == 1) try d.singleInputs(s, proposals[0]) else blk: {
++            var inputs: Inputs = std.mem.zeroes(Inputs);
++            const key = try d.batchInputs(s, proposals, &inputs);
++            try cuda.copy_source.enqueue(d.memory.d, a.inputs, std.mem.asBytes(&inputs), s);
++            break :blk key;
++        };
++        var b: Block = .{ .d = d, .m = m, .k = k, .key = key };
++        var ev: [7]cuda.Event = undefined;
++        for (&ev, 0..) |*e, j| {
++            errdefer for (ev[0..j]) |*prev| prev.deinit();
++            e.* = try cuda.Event.init(d.memory.d, true);
++        }
++        defer for (&ev) |*e| e.deinit();
++        try Block.runImpl(&b, s, true, &ev);
++        if (d.readback == null) d.readback = try cuda.HostBuffer.alloc(d.memory.d, @sizeOf(@FieldType(Inputs, "walk")));
++        const readback = d.readback.?;
++        const result = readback.slice([block]u32)[0..proposals.len];
++        try d.memory.downloadAsync(a.walk - d.memory.ptr, std.mem.sliceAsBytes(result), s.handle);
++        try ev[6].record(s);
++        try s.synchronize();
++        return .{
++            .layers_ms = try cuda.Event.elapsedMs(ev[0], ev[1]),
++            .head_ms = try cuda.Event.elapsedMs(ev[1], ev[2]),
++            .topk_map_ms = try cuda.Event.elapsedMs(ev[2], ev[3]),
++            .project_ms = try cuda.Event.elapsedMs(ev[3], ev[4]),
++            .select_ms = try cuda.Event.elapsedMs(ev[4], ev[5]),
++            .download_ms = try cuda.Event.elapsedMs(ev[5], ev[6]),
++            .total_ms = try cuda.Event.elapsedMs(ev[0], ev[6]),
++        };
++    }
++
+     pub fn propose(d: *Drafter, slot: usize, m: *const engine.Model, k: *const engine.Kernels, s: cuda.Stream, pending: u32, n: usize, rule: ?u64) !void {
+         try d.proposeGroup(m, k, s, &.{.{ .slot = slot, .pending = pending, .n = n, .rule = rule }}, false);
+     }
+diff --git a/zig/src/families/inkling2/loop_backend.zig b/zig/src/families/inkling2/loop_backend.zig
+index 25fd21b36..487b989b6 100644
+--- a/zig/src/families/inkling2/loop_backend.zig
++++ b/zig/src/families/inkling2/loop_backend.zig
+@@ -147,6 +147,7 @@ pub const Backend = struct {
+         const max = @min(b.costs.len, b.m.context);
+         const lazy_k: u8 = @intFromBool(d.* == .dflash2 and b.m.lazy_head != null);
+         const samples: usize = if (d.* == .dflash2) 3 else 1;
++        const profile_round = try environment.read(bool, "TF_INKLING2_PROFILE_ROUND", false);
+         for (1..max + 1) |width| {
+             const verify_ms = try g.price(b.m, b.k, b.s, io, width, lazy_k, samples);
+             var propose_ms: f64 = 0;
+@@ -165,10 +166,52 @@ pub const Backend = struct {
+                 }
+                 propose_ms = graph.median(times[0..samples]);
+             }
++            if (profile_round) {
++                std.debug.print("[profile] warm width={d} verify_ms={d:.3} propose_ms={d:.3} total_ms={d:.3} lazy_k={d}\n", .{
++                    width, verify_ms, propose_ms, verify_ms + propose_ms, lazy_k,
++                });
++            }
+             b.costs[width - 1] = .{ .width = @intCast(width), .ms = verify_ms + propose_ms };
+             b.shared_costs[width - 1] = .{ .width = @intCast(width), .ms = verify_ms };
+             if (width == 2 or (d.* == .dflash2 and width == max)) b.propose_ms = propose_ms;
+         }
++        if (profile_round and max > 1) {
++            const zeros: [engine.window_rows]u32 = @splat(0);
++            try b.m.reset(b.s);
++            const chain: round.Chain = .{ .slot = b.m.slot, .position = 0, .tokens = zeros[0..max], .record = true };
++            const shape = try round.prepareDecode(b.m, b.k, b.s, &.{chain}, max, true, lazy_k);
++            var warmup_rp = try round.profilePrompt(b.gpa, b.m, b.k, b.s, shape);
++            _ = &warmup_rp;
++            try b.m.reset(b.s);
++            const shape2 = try round.prepareDecode(b.m, b.k, b.s, &.{chain}, max, true, lazy_k);
++            const rp = try round.profilePrompt(b.gpa, b.m, b.k, b.s, shape2);
++            const session = d.session(0);
++            session.reset();
++            var ev_a0 = try cuda.Event.init(b.d, true);
++            defer ev_a0.deinit();
++            var ev_a1 = try cuda.Event.init(b.d, true);
++            defer ev_a1.deinit();
++            try ev_a0.record(b.s);
++            try d.absorb(0, &b.k.glue, b.s, b.m.taps.?.buffer, 0, max, b.m.w.c.text.eps);
++            try ev_a1.record(b.s);
++            try b.s.synchronize();
++            const absorb_ms: f64 = try cuda.Event.elapsedMs(ev_a0, ev_a1);
++            if (d.* == .dflash2) {
++                const proposal: draft_runtime.Drafter.Proposal = .{ .slot = 0, .pending = 0, .n = max - 1, .rule = null };
++                const dp = try d.dflash2.profileProposal(b.m, b.k, b.s, &.{proposal});
++                std.debug.print(
++                    "[profile] ungraphed width={d} total={d:.3}ms | embed={d:.3} attn_mix={d:.3} qkv={d:.3} kv_attn={d:.3} o_conv={d:.3} mlp_mix={d:.3} router={d:.3} moe={d:.3} mlp_conv={d:.3} bank={d:.3} head={d:.3}\n" ++
++                        "[profile] moe_sub width={d} route={d:.3} rot={d:.3} gu_proj={d:.3} act={d:.3} dn_proj={d:.3} combine={d:.3}\n" ++
++                        "[profile] draft absorb={d:.3}ms propose={d:.3}ms (layers={d:.3} head={d:.3} topk_map={d:.3} proj={d:.3} select={d:.3} d2h={d:.3})\n",
++                    .{
++                        max, rp.total_ms, rp.embed_ms, rp.attn_mix_ms, rp.attn_qkv_ms, rp.attn_kv_attend_ms, rp.attn_o_conv_ms,
++                        rp.mlp_mix_ms, rp.router_ms, rp.moe_ms, rp.mlp_conv_ms, rp.bank_copy_ms, rp.final_head_ms,
++                        max, rp.moe_route_ms, rp.moe_rot_ms, rp.moe_gu_ms, rp.moe_act_ms, rp.moe_dn_ms, rp.moe_comb_ms,
++                        absorb_ms, dp.total_ms, dp.layers_ms, dp.head_ms, dp.topk_map_ms, dp.project_ms, dp.select_ms, dp.download_ms,
++                    },
++                );
++            }
++        }
+         b.priced_width = max;
+         d.session(0).reset();
+         try b.m.reset(b.s);
+diff --git a/zig/src/families/inkling2/loop_exl3_experts.zig b/zig/src/families/inkling2/loop_exl3_experts.zig
+index 626cec820..1104fac14 100644
+--- a/zig/src/families/inkling2/loop_exl3_experts.zig
++++ b/zig/src/families/inkling2/loop_exl3_experts.zig
+@@ -372,14 +372,22 @@ pub const Kernels = struct {
+ };
+ 
+ pub fn runDecode(e: *const Kernels, s: cuda.Stream, l: ex.Layer, caps: Caps, bits: Bits, x: u64, x_stride: usize, x_dtype: ex.DType, pick: u64, wts: u64, rows: usize, out: u64, sc: ex.Scratch, decode: bool) !void {
+-    if (decode and rows <= sc.rows and bits.lo >= 6 and bits.lo <= bits.hi and bits.hi <= 8) {
++    return runDecodeImpl(e, s, l, caps, bits, x, x_stride, x_dtype, pick, wts, rows, out, sc, decode, null);
++}
++
++pub fn runDecodeProf(e: *const Kernels, s: cuda.Stream, l: ex.Layer, caps: Caps, bits: Bits, x: u64, x_stride: usize, x_dtype: ex.DType, pick: u64, wts: u64, rows: usize, out: u64, sc: ex.Scratch, decode: bool, ev: *[7]cuda.Event) !void {
++    return runDecodeImpl(e, s, l, caps, bits, x, x_stride, x_dtype, pick, wts, rows, out, sc, decode, ev);
++}
++
++fn runDecodeImpl(e: *const Kernels, s: cuda.Stream, l: ex.Layer, caps: Caps, bits: Bits, x: u64, x_stride: usize, x_dtype: ex.DType, pick: u64, wts: u64, rows: usize, out: u64, sc: ex.Scratch, decode: bool, ev: ?*[7]cuda.Event) !void {
++    if (decode and rows <= sc.rows and bits.lo >= 6 and bits.lo <= bits.hi and bits.hi <= 8 and ev == null) {
+         if (e.moe_fused) |f| {
+             var c = l;
+             c.caps = .{ caps.gate, caps.up };
+             if (try f.run(s, c, x, x_stride, x_dtype, pick, wts, rows, out, sc)) return;
+         }
+     }
+-    try run(e, s, l, caps, bits, x, x_stride, x_dtype, pick, wts, rows, out, sc, decode);
++    try runImpl(e, s, l, caps, bits, x, x_stride, x_dtype, pick, wts, rows, out, sc, decode, ev);
+ }
+ 
+ fn scratchFlag(name: [:0]const u8) !bool {
+@@ -421,6 +429,10 @@ fn planAt(l: ex.Layer, sc: ex.Scratch) grouped.Plan {
+ 
+ /// exl3_experts.Experts.runWith on core's item plan, with the softcaps as act_mode 3.
+ pub fn run(e: *const Kernels, s: cuda.Stream, l: ex.Layer, caps: Caps, bits: Bits, x: u64, x_stride: usize, x_dtype: ex.DType, pick: u64, wts: u64, rows: usize, out: u64, sc: ex.Scratch, decode: bool) !void {
++    return runImpl(e, s, l, caps, bits, x, x_stride, x_dtype, pick, wts, rows, out, sc, decode, null);
++}
++
++fn runImpl(e: *const Kernels, s: cuda.Stream, l: ex.Layer, caps: Caps, bits: Bits, x: u64, x_stride: usize, x_dtype: ex.DType, pick: u64, wts: u64, rows: usize, out: u64, sc: ex.Scratch, decode: bool, ev: ?*[7]cuda.Event) !void {
+     if (rows < 1 or rows > sc.rows or sc.slots < 1 or sc.slots > 32) return error.BadExperts;
+     if (l.experts < 1 or l.experts > 512 or l.codebook != .mul1 or l.gu_stride != 0) return error.BadExperts;
+     if (bits.lo < 2 or bits.hi > 16 or bits.lo > bits.hi) return error.BadExpertBits; // core decodes 1 to 8 bits
+@@ -459,7 +471,10 @@ pub fn run(e: *const Kernels, s: cuda.Stream, l: ex.Layer, caps: Caps, bits: Bit
+         .no_assignment = decode and rows * sc.slots <= grouped.small and sc.slots == 8 and e.main.live_combine != null,
+         .weighted_combine = e.main.down_combine_rows,
+     };
+-    try e.main.runWith(s, c, x, x_stride, x_dtype, pick, wts, rows, out, sc, 0, it);
++    if (ev) |events|
++        try e.main.runWithProf(s, c, x, x_stride, x_dtype, pick, wts, rows, out, sc, 0, it, events)
++    else
++        try e.main.runWith(s, c, x, x_stride, x_dtype, pick, wts, rows, out, sc, 0, it);
+ }
+ 
+ fn runGm(e: *const Kernels, gm: Gm, s: cuda.Stream, l: ex.Layer, caps: Caps, x: u64, stride: usize, dtype: ex.DType, pick: u64, wts: u64, rows: usize, out: u64, sc: ex.Scratch) !void {
+diff --git a/zig/src/families/inkling2/loop_round.zig b/zig/src/families/inkling2/loop_round.zig
+index 8980611c2..e38bf0cad 100644
+--- a/zig/src/families/inkling2/loop_round.zig
++++ b/zig/src/families/inkling2/loop_round.zig
+@@ -180,7 +180,111 @@ pub fn execute(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape) !void {
+     return executePrompt(m, k, s, shape, null);
+ }
+ 
++pub const RoundProf = struct {
++    embed_ms: f64 = 0,
++    attn_mix_ms: f64 = 0,
++    attn_qkv_ms: f64 = 0,
++    attn_kv_attend_ms: f64 = 0,
++    attn_o_conv_ms: f64 = 0,
++    mlp_mix_ms: f64 = 0,
++    router_ms: f64 = 0,
++    moe_ms: f64 = 0,
++    moe_route_ms: f64 = 0,
++    moe_rot_ms: f64 = 0,
++    moe_gu_ms: f64 = 0,
++    moe_act_ms: f64 = 0,
++    moe_dn_ms: f64 = 0,
++    moe_comb_ms: f64 = 0,
++    mlp_conv_ms: f64 = 0,
++    bank_copy_ms: f64 = 0,
++    final_head_ms: f64 = 0,
++    total_ms: f64 = 0,
++    visits: usize = 0,
++};
++
++const ProfState = struct {
++    ev_start: cuda.Event,
++    ev_embed: cuda.Event,
++    ev_end: cuda.Event,
++    visits: [][10]cuda.Event,
++    moe: [][7]cuda.Event,
++    ran: usize = 0,
++};
++
+ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, images: ?@import("mini_vision.zig").Rows) !void {
++    return executePromptImpl(m, k, s, shape, images, false, null);
++}
++
++pub fn profilePrompt(gpa: std.mem.Allocator, m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape) !RoundProf {
++    const n = m.layout.n;
++    const visits = try gpa.alloc([10]cuda.Event, n);
++    defer gpa.free(visits);
++    const moe = try gpa.alloc([7]cuda.Event, n);
++    defer gpa.free(moe);
++    var init_v: usize = 0;
++    var init_m: usize = 0;
++    var ev_start = try cuda.Event.init(m.d, true);
++    defer ev_start.deinit();
++    var ev_embed = try cuda.Event.init(m.d, true);
++    defer ev_embed.deinit();
++    var ev_end = try cuda.Event.init(m.d, true);
++    defer ev_end.deinit();
++    errdefer {
++        for (visits[0..init_v]) |*row| for (row) |*e| e.deinit();
++        for (moe[0..init_m]) |*row| for (row) |*e| e.deinit();
++    }
++    for (visits) |*row| {
++        for (row, 0..) |*e, j| {
++            errdefer for (row[0..j]) |*prev| prev.deinit();
++            e.* = try cuda.Event.init(m.d, true);
++        }
++        init_v += 1;
++    }
++    for (moe) |*row| {
++        for (row, 0..) |*e, j| {
++            errdefer for (row[0..j]) |*prev| prev.deinit();
++            e.* = try cuda.Event.init(m.d, true);
++        }
++        init_m += 1;
++    }
++    defer {
++        for (visits) |*row| for (row) |*e| e.deinit();
++        for (moe) |*row| for (row) |*e| e.deinit();
++    }
++    var st: ProfState = .{ .ev_start = ev_start, .ev_embed = ev_embed, .ev_end = ev_end, .visits = visits, .moe = moe };
++    try executePromptImpl(m, k, s, shape, null, true, &st);
++    try s.synchronize();
++    var out: RoundProf = .{ .visits = st.ran };
++    out.total_ms = try cuda.Event.elapsedMs(ev_start, ev_end);
++    out.embed_ms = try cuda.Event.elapsedMs(ev_start, ev_embed);
++    for (0..st.ran) |i| {
++        const ve = &visits[i];
++        out.attn_mix_ms += try cuda.Event.elapsedMs(ve[0], ve[1]);
++        out.attn_qkv_ms += try cuda.Event.elapsedMs(ve[1], ve[2]);
++        out.attn_kv_attend_ms += try cuda.Event.elapsedMs(ve[2], ve[3]);
++        out.attn_o_conv_ms += try cuda.Event.elapsedMs(ve[3], ve[4]);
++        out.mlp_mix_ms += try cuda.Event.elapsedMs(ve[4], ve[5]);
++        out.router_ms += try cuda.Event.elapsedMs(ve[5], ve[6]);
++        out.moe_ms += try cuda.Event.elapsedMs(ve[6], ve[7]);
++        out.mlp_conv_ms += try cuda.Event.elapsedMs(ve[7], ve[8]);
++        out.bank_copy_ms += try cuda.Event.elapsedMs(ve[8], ve[9]);
++        if (m.w.c.exl3) {
++            const me = &moe[i];
++            out.moe_route_ms += try cuda.Event.elapsedMs(me[0], me[1]);
++            out.moe_rot_ms += try cuda.Event.elapsedMs(me[1], me[2]);
++            out.moe_gu_ms += try cuda.Event.elapsedMs(me[2], me[3]);
++            out.moe_act_ms += try cuda.Event.elapsedMs(me[3], me[4]);
++            out.moe_dn_ms += try cuda.Event.elapsedMs(me[4], me[5]);
++            out.moe_comb_ms += try cuda.Event.elapsedMs(me[5], me[6]);
++        }
++    }
++    if (st.ran > 0) {
++        out.final_head_ms = try cuda.Event.elapsedMs(visits[st.ran - 1][9], ev_end);
++    }
++    return out;
++}
++
++fn executePromptImpl(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, images: ?@import("mini_vision.zig").Rows, comptime prof_on: bool, prof: ?*ProfState) !void {
+     const c = m.w.c.text;
+     const h: usize = c.hidden;
+     const rows = shape.rows;
+@@ -200,6 +304,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+     const selected = m.slot;
+     defer m.slot = selected;
+     const conv_at = m.layout.at(0).conv_offset;
++    if (prof_on) try prof.?.ev_start.record(s);
+     for (parts) |part| {
+         m.slot = part.slot;
+         if (part.record) try m.copy(s, m.slots[part.slot].backup.ptr, m.slotBase() + conv_at, m.layout.bytes - conv_at);
+@@ -207,6 +312,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+ 
+     try ops.embed(&k.glue, s, m.s.ids, rows, m.w.embed, m.w.embed_norm, m.s.partial_a, h, c.eps);
+     if (images) |p| try p.splice(m.d, s, rows, h, m.s.partial_a);
++    if (prof_on) try prof.?.ev_embed.record(s);
+     var partial = m.s.partial_a;
+     var next = m.s.partial_b;
+     var n_blocks: usize = 0;
+@@ -219,6 +325,10 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+     const main_visits = m.w.p.n_visits;
+     const reference_visits = m.layout.n - main_visits;
+     for (0..m.layout.n) |visit_i| {
++        if (prof_on) {
++            prof.?.ran = visit_i + 1;
++            try prof.?.visits[visit_i][0].record(s);
++        }
+         const reference = visit_i >= first_exit and visit_i < first_exit + reference_visits;
+         const slot = if (reference) main_visits + visit_i - first_exit else visit_i - if (visit_i >= first_exit) reference_visits else 0;
+         const visit = m.w.p.referenceVisit(@intCast(slot), lp);
+@@ -320,12 +430,14 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+             trimmed = true;
+             break;
+         }
++        if (prof_on) try prof.?.visits[visit_i][1].record(s);
+         if (lw.attn.exl3) |a| {
+             try k.projectAttention(s, a, .{ u_q, u_k, u_v }, .{ m.s.q_raw, m.s.k_raw, m.s.v_raw, m.s.gate }, rows, !shape.decode and shape.count == 1, shape.decode);
+         } else {
+             try loop_math.projectQkv(&k.loop, s, u_q, u_k, u_v, lw.attn.wq, lw.attn.wk, lw.attn.wv, m.s.q_raw, m.s.k_raw, m.s.v_raw, rows, h, q_width, kv_width);
+             try ops.rowdot(&k.glue, s, u_q, lw.attn.gate, m.s.gate, rows, q_width, h, true, false);
+         }
++        if (prof_on) try prof.?.visits[visit_i][2].record(s);
+         try ops.rowdot(&k.glue, s, u_q, lw.attn.wr, m.s.rel_raw, rows, layer.heads.q * c.d_rel, h, true, false);
+         try ops.rowdot(&k.glue, s, u_q, lw.attn.sink, m.s.sink, rows, layer.heads.q, h, true, false);
+ 
+@@ -434,6 +546,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+                 try attention.relTable(&k.attn, s, r, m.s.rel_prepared, lw.attn.rel_proj, m.s.rel_table);
+             try attention.attend(&k.attn, s, r, geometry, stride, part_capacity, m.s.q_prepared, cache, m.s.rel_table, m.s.part_o, m.s.part_ml, m.s.sink + head_off, m.s.gate + q_off, m.s.attn_heads + q_off);
+         }
++        if (prof_on) try prof.?.visits[visit_i][3].record(s);
+         if (lw.attn.exl3) |a|
+             try k.project(s, a.o, m.s.attn_heads, rows, m.s.attn_out, shape.decode)
+         else
+@@ -454,6 +567,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+             .rows = 0,
+             .mode = 1,
+         });
++        if (prof_on) try prof.?.visits[visit_i][4].record(s);
+ 
+         const mlp_query = m.w.mlp_queries[visit.layer];
+         const mlp_blocks = m.s.blocks[0..n_blocks];
+@@ -485,12 +599,18 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+         } else {
+             try ops.mix(&k.glue, s, m.mixArgs(mlp_blocks, m.s.t, mlp_query, .{ lw.mlp_norm, lw.mlp_norm, lw.mlp_norm }, m.s.normalized, 1, false, rows));
+         }
++        if (prof_on) try prof.?.visits[visit_i][5].record(s);
+         try ops.rowdotDecode(&k.glue, s, m.s.normalized, lw.router, m.s.route_scores, rows, c.experts, h, true, shape.decode);
+         try ops.topkWithWarp(&k.glue, s, m.s.route_scores, lw.router_bias, m.s.route_pick, m.s.route_weights, rows, c.experts, c.topk, c.route_scale, shape.decode and m.w.c.exl3 and k.glue.warp_router);
++        if (prof_on) try prof.?.visits[visit_i][6].record(s);
+         switch (lw.experts) {
+             .modelopt => |e| try modelopt.run(&k.moe.modelopt, s, e, .{ .gate = c.gate_cap, .up = c.up_cap }, m.s.normalized, h, m.s.route_pick, m.s.route_weights, rows, c.topk, m.s.moe_out, m.s.moe_scratch),
+-            .exl3 => |e| try exl3_experts.runDecode(&k.moe.exl3, s, e.layer, .{ .gate = c.gate_cap, .up = c.up_cap }, e.bits, m.s.normalized, h, .bf16, m.s.route_pick, m.s.route_weights, rows, m.s.moe_out, m.s.exl3_scratch.?, shape.decode),
++            .exl3 => |e| if (prof_on)
++                try exl3_experts.runDecodeProf(&k.moe.exl3, s, e.layer, .{ .gate = c.gate_cap, .up = c.up_cap }, e.bits, m.s.normalized, h, .bf16, m.s.route_pick, m.s.route_weights, rows, m.s.moe_out, m.s.exl3_scratch.?, shape.decode, &prof.?.moe[visit_i])
++            else
++                try exl3_experts.runDecode(&k.moe.exl3, s, e.layer, .{ .gate = c.gate_cap, .up = c.up_cap }, e.bits, m.s.normalized, h, .bf16, m.s.route_pick, m.s.route_weights, rows, m.s.moe_out, m.s.exl3_scratch.?, shape.decode),
+         }
++        if (prof_on) try prof.?.visits[visit_i][7].record(s);
+         try convResidual(m, k, s, parts, visit.cache_slot, 3, batched, .{
+             .x = m.s.moe_out,
+             .state = 0,
+@@ -503,6 +623,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+             .rows = 0,
+             .mode = 2,
+         });
++        if (prof_on) try prof.?.visits[visit_i][8].record(s);
+         std.mem.swap(u64, &partial, &next);
+ 
+         if (visit.layer + 1 == lp.core_start) try m.copy(s, m.s.prelude, partial, rows * h * 2);
+@@ -514,16 +635,23 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+             try m.copy(s, m.s.bank0, m.s.blocks[n_blocks - 1], rows * h * 2);
+             try m.copy(s, m.s.bank1, partial, rows * h * 2);
+         }
++        if (prof_on) try prof.?.visits[visit_i][9].record(s);
+     }
+ 
+     const heads = shape.heads;
+-    if (heads == 0 and taps == null) return;
++    if (heads == 0 and taps == null) {
++        if (prof_on) try prof.?.ev_end.record(s);
++        return;
++    }
+     const tail = if (trimmed) m.trim_tail else 0;
+     var mix = m.mixArgs(m.s.blocks[0..n_blocks], partial + tail * h * 2, m.w.output_query, .{ m.w.norm, m.w.norm, m.w.norm }, m.s.hidden + tail * h * 2, 1, true, rows - tail);
+     for (mix.blocks[0..n_blocks]) |*b| b.* += tail * h * 2;
+     try ops.mix(&k.glue, s, mix);
+     if (taps) |t| try @import("dspark_ops.zig").tap(t.function, s, m.s.hidden + tail * h * 2, t.buffer + tail * @import("dspark_cuda.zig").tap_stride, rows - tail, h, 3);
+-    if (heads == 0) return;
++    if (heads == 0) {
++        if (prof_on) try prof.?.ev_end.record(s);
++        return;
++    }
+     const hidden = m.s.hidden + shape.head0 * h * 2;
+     if (m.loopcd.weight != 0 and !shape.skip_ref_head) {
+         try m.copy(s, m.loopcd.pair_hidden, hidden, heads * h * 2);
+@@ -537,9 +665,15 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+             try loop_math.roundBf16(&k.loop, s, m.s.logits, m.s.logits, n_head_rows * c.unpadded_vocab);
+             try ops.softcap(&k.glue, s, m.s.logits, n_head_rows * c.unpadded_vocab, c.logit_cap);
+         }
+-        return m.loopcd.applyRef(k, s, m.s.logits, ref_logits, heads, c.unpadded_vocab);
++        try m.loopcd.applyRef(k, s, m.s.logits, ref_logits, heads, c.unpadded_vocab);
++        if (prof_on) try prof.?.ev_end.record(s);
++        return;
++    }
++    if (shape.lazy_k != 0) {
++        try m.lazy_head.?.forwardWithX(s, hidden, m.w.unembed, m.w.unembed_x, heads, m.s.logits, shape.lazy_k);
++        if (prof_on) try prof.?.ev_end.record(s);
++        return;
+     }
+-    if (shape.lazy_k != 0) return m.lazy_head.?.forwardWithX(s, hidden, m.w.unembed, m.w.unembed_x, heads, m.s.logits, shape.lazy_k);
+     const fp8 = if (m.fp8_head) if (m.lazy_head) |*head| head.row_map == 0 and head.weight.n == c.unpadded_vocab and head.weight.k == h else false else false;
+     var capped = false;
+     if (fp8) {
+@@ -554,6 +688,7 @@ pub fn executePrompt(m: *Model, k: *Kernels, s: cuda.Stream, shape: Shape, image
+         try loop_math.roundBf16(&k.loop, s, m.s.logits, m.s.logits, heads * c.unpadded_vocab);
+         try ops.softcap(&k.glue, s, m.s.logits, heads * c.unpadded_vocab, c.logit_cap);
+     }
++    if (prof_on) try prof.?.ev_end.record(s);
+ }
+ 
+ // Adapted from MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold @ 7defca9, 0020, MiaAI Lab, Apache-2.0.
+diff --git a/zig/src/platform/environment_inkling2_prompt.zig b/zig/src/platform/environment_inkling2_prompt.zig
+index e89096901..ddcfc30e1 100644
+--- a/zig/src/platform/environment_inkling2_prompt.zig
++++ b/zig/src/platform/environment_inkling2_prompt.zig
+@@ -13,4 +13,5 @@ pub const rules = [_]Rule{
+     .{ .name = "TF_INKLING2_DFLASH2_BV", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; exact Block Verification for sampled DFlash2 drafts)" },
+     .{ .name = "TF_INKLING2_DFLASH2_BV_FULL", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; full-vocabulary Block Verification when top_k is off)" },
+     .{ .name = "TF_INKLING2_DFLASH2_BV_STATS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; log Block Verification vs keyed-race acceptance stats)" },
++    .{ .name = "TF_INKLING2_PROFILE_ROUND", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; log per-stage CUDA event breakdown on warmup width=8)" },
+ };
+-- 
+2.56.1
+
