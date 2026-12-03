@@ -28,12 +28,16 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
+import os
 import re
 import shutil
+import subprocess
 import time
 import warnings
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .client import CallSpec, TensorFoldClient
@@ -1800,6 +1804,7 @@ LANG = CFG["lang"]
 SAMPLES = CFG["samples"]
 SRC_NAME = CFG["src_name"]
 PER_CASE_TIMEOUT = float(CFG.get("case_timeout_s", 3.0))
+COMPILER_BIN = CFG.get("compiler_bin") or ""
 
 def _norm(s: str) -> str:
     return "\n".join(ln.rstrip() for ln in str(s).strip().splitlines())
@@ -1823,7 +1828,11 @@ def _compile() -> tuple[bool, str, list[str], list[str], dict[str, str]]:
 
     if LANG in ("c", "cpp"):
         cands = ("clang++", "g++") if LANG == "cpp" else ("clang", "gcc")
-        cc = next((shutil.which(c) for c in cands if shutil.which(c)), None)
+        cc = (
+            COMPILER_BIN
+            if (COMPILER_BIN and os.path.isfile(COMPILER_BIN))
+            else next((shutil.which(c) for c in cands if shutil.which(c)), None)
+        )
         if not cc:
             return False, f"No {LANG.upper()} compiler found ({', '.join(cands)})", [], [], extra_env
         base_flags = [cc, "-O2", "-Wall", "-Wextra", "-Wpedantic"]
@@ -1848,7 +1857,11 @@ def _compile() -> tuple[bool, str, list[str], list[str], dict[str, str]]:
         return False, last_err[:1500], _extract_warnings(last_err), [], extra_env
 
     if LANG == "fortran":
-        cc = next((shutil.which(c) for c in ("gfortran", "ifx") if shutil.which(c)), None)
+        cc = (
+            COMPILER_BIN
+            if (COMPILER_BIN and os.path.isfile(COMPILER_BIN))
+            else next((shutil.which(c) for c in ("gfortran", "ifx") if shutil.which(c)), None)
+        )
         if not cc:
             return False, "No Fortran compiler found (gfortran, ifx)", [], [], extra_env
         if os.path.basename(cc) == "ifx":
@@ -1862,7 +1875,11 @@ def _compile() -> tuple[bool, str, list[str], list[str], dict[str, str]]:
         return True, "", _extract_warnings(p.stderr), ["./sol"], extra_env
 
     if LANG == "rust":
-        rc = shutil.which("rustc")
+        rc = (
+            COMPILER_BIN
+            if (COMPILER_BIN and os.path.isfile(COMPILER_BIN))
+            else shutil.which("rustc")
+        )
         if not rc:
             return False, "No Rust compiler found (rustc)", [], [], extra_env
         p = subprocess.run([rc, "-O", SRC_NAME, "-o", "sol"], capture_output=True, text=True, env=extra_env)
@@ -1872,7 +1889,11 @@ def _compile() -> tuple[bool, str, list[str], list[str], dict[str, str]]:
         return True, "", _extract_warnings(p.stderr), ["./sol"], extra_env
 
     if LANG == "go":
-        go_bin = shutil.which("go")
+        go_bin = (
+            COMPILER_BIN
+            if (COMPILER_BIN and os.path.isfile(COMPILER_BIN))
+            else shutil.which("go")
+        )
         if not go_bin:
             return False, "No Go compiler found (go)", [], [], extra_env
         extra_env["GOMAXPROCS"] = "1"
@@ -1947,6 +1968,76 @@ print("__FF_V9_NATIVE_JSON__:" + json.dumps({
 '''
 
 
+def _add_toolchain_root(path_obj: Path, roots: list[str]) -> None:
+    """Append a non-`/usr`, non-`$HOME` toolchain root for read-only bwrap mounting."""
+    real = str(path_obj.resolve())
+    home = os.path.realpath(os.path.expanduser("~"))
+    if (
+        os.path.isdir(real)
+        and real not in ("/", home, "/usr")
+        and not real.startswith("/usr/")
+        and real not in roots
+    ):
+        roots.append(real)
+
+
+@functools.lru_cache(maxsize=8)
+def _resolve_native_toolchain(lang: str) -> tuple[str, tuple[str, ...]]:
+    """Resolve the real compiler binary and any non-`/usr` sysroot/prefix to mount read-only."""
+    roots: list[str] = []
+    if lang == "rust":
+        rc = shutil.which("rustc")
+        if not rc:
+            return ("", ())
+        try:
+            proc = subprocess.run(
+                [rc, "--print", "sysroot"], capture_output=True, text=True, timeout=5
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                sysroot_raw = Path(os.path.abspath(proc.stdout.strip()))
+                sysroot = sysroot_raw.resolve()
+                real_bin = sysroot / "bin" / "rustc"
+                if real_bin.is_file():
+                    _add_toolchain_root(sysroot_raw, roots)
+                    _add_toolchain_root(sysroot, roots)
+                    _add_toolchain_root(real_bin.resolve().parent.parent, roots)
+                    # Preserve `rustc` basename even if sysroot/bin/rustc is a symlink.
+                    return (str(real_bin), tuple(roots))
+        except Exception:
+            pass
+        abs_rc = Path(os.path.abspath(rc))
+        _add_toolchain_root(abs_rc.parent.parent, roots)
+        _add_toolchain_root(abs_rc.resolve().parent.parent, roots)
+        return (str(abs_rc), tuple(roots))
+
+    if lang == "go":
+        go_bin = shutil.which("go")
+        if not go_bin:
+            return ("", ())
+        abs_go = Path(os.path.abspath(go_bin))
+        _add_toolchain_root(abs_go.parent.parent, roots)
+        _add_toolchain_root(abs_go.resolve().parent.parent, roots)
+        return (str(abs_go), tuple(roots))
+
+    if lang in ("c", "cpp", "fortran"):
+        cands_map = {
+            "c": ("clang", "gcc"),
+            "cpp": ("clang++", "g++"),
+            "fortran": ("gfortran", "ifx"),
+        }
+        found = next((shutil.which(c) for c in cands_map[lang] if shutil.which(c)), None)
+        if not found:
+            return ("", ())
+        # Keep the invoked frontend name (`clang++`, `g++`, etc.) rather than resolving symlinks
+        # like `clang++ -> clang-23`, which alters compiler driver mode and stdlib linking.
+        abs_cc = Path(os.path.abspath(found))
+        _add_toolchain_root(abs_cc.parent.parent, roots)
+        _add_toolchain_root(abs_cc.resolve().parent.parent, roots)
+        return (str(abs_cc), tuple(roots))
+
+    return ("", ())
+
+
 def _eval_compiled_candidate_sync(
     cand: CodeCandidate,
     lang: str,
@@ -1961,15 +2052,23 @@ def _eval_compiled_candidate_sync(
         return
     ext = {"c": ".c", "cpp": ".cpp", "fortran": ".f90", "rust": ".rs", "go": ".go"}[lang]
     src_name = f"solution{ext}"
+    compiler_bin, tool_ro_paths = _resolve_native_toolchain(lang)
     cfg = {
         "lang": lang,
         "src_name": src_name,
         "samples": [[a, b] for a, b in samples],
         "case_timeout_s": min(max(timeout_s / max(1, len(samples) + 1), 2.5), 8.0),
+        "compiler_bin": compiler_bin,
     }
     driver = _V9_NATIVE_DRIVER.replace("__CFG_JSON__", json.dumps(cfg))
     eff_to = max(timeout_s, 35.0 if lang in ("rust", "go") else 25.0)
-    res = run_python(driver, timeout_s=eff_to, extra_files={src_name: cand.code}, allow_large_as=True)
+    res = run_python(
+        driver,
+        timeout_s=eff_to,
+        extra_files={src_name: cand.code},
+        ro_paths=list(tool_ro_paths) or None,
+        allow_large_as=True,
+    )
     parsed: Optional[dict[str, Any]] = None
     for ln in reversed(res.stdout.splitlines()):
         if ln.startswith("__FF_V9_NATIVE_JSON__:"):
