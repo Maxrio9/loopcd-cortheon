@@ -619,3 +619,198 @@ def test_proxy_response_format_passthrough_and_cli_flags(monkeypatch):
     assert cfg.auto_probe_hardware is True
     assert abs(cfg.gate_min_confidence - 0.91) < 1e-6
     assert cfg.strict_gates is False
+
+
+def test_proxy_transparent_uncoupling_and_anthropic_passthrough(monkeypatch):
+    from flash_forge.engine import ForgeResult
+    from flash_forge.router import RouteDecision
+
+    solve_calls: list[dict[str, Any]] = []
+    passthrough_requests: list[tuple[str, dict[str, Any]]] = []
+
+    app = create_app(
+        upstream_url="http://127.0.0.1:8080/v1",
+        hardware_profile="single_gpu",
+        strict_gates=True,
+        gate_min_confidence=0.82,
+        code_hc2=False,
+        reason_deep_escalate_budget=10000,
+    )
+
+    async def _fake_probe(self):
+        self._caps = ModelCapabilities(model_id="inkling-mini")
+        self._is_tensorfold = True
+        return self._caps
+
+    async def _fake_route(self, prompt: str, *, external_test_code: str | None = None):
+        pre = deterministic_pre_route(prompt, has_external_tests=bool(external_test_code))
+        if pre is not None:
+            return pre, build_parallelism_policy("single_gpu")
+        return (
+            RouteDecision(
+                mode="reason",
+                proposed_mode="reason",
+                confidence=0.96,
+                margin=0.88,
+                deterministic=False,
+                escalated=True,
+                gate_reason="high_conf_escalate",
+            ),
+            build_parallelism_policy("single_gpu"),
+        )
+
+    async def _fake_solve(self, prompt: str, *, force_mode=None, precomputed_route=None, **kwargs):
+        solve_calls.append(
+            {
+                "prompt": prompt,
+                "force_mode": force_mode,
+                "precomputed_route": precomputed_route,
+                "code_hc2": self.config.code_hc2,
+                "reason_deep_escalate_budget": self.config.reason_deep_escalate_budget,
+            }
+        )
+        decision = precomputed_route or RouteDecision(
+            mode=force_mode or "direct",
+            proposed_mode=force_mode or "direct",
+            confidence=1.0,
+            margin=None,
+            deterministic=True,
+            escalated=force_mode in ("code", "reason", "think"),
+            gate_reason="forced_mode",
+        )
+        return ForgeResult(
+            mode=decision.mode,
+            answer="42",
+            wall_s=0.1,
+            token_stats={"prompt_tokens": 10, "completion_tokens": 5},
+            verified=True,
+            route_decision=decision,
+            hardware_policy=build_parallelism_policy("single_gpu"),
+        )
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None):
+            passthrough_requests.append((url, dict(json or {})))
+            if url.endswith("/messages/count_tokens"):
+                return httpx.Response(200, json={"input_tokens": 7})
+            if url.endswith("/messages"):
+                return httpx.Response(
+                    200,
+                    json={"id": "msg_up", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "upstream"}]},
+                )
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "upstream"}}]},
+            )
+
+    monkeypatch.setattr("flash_forge.client.TensorFoldClient.probe", _fake_probe)
+    monkeypatch.setattr("flash_forge.engine.FlashForge.route", _fake_route)
+    monkeypatch.setattr("flash_forge.engine.FlashForge.solve", _fake_solve)
+    monkeypatch.setattr("flash_forge.proxy.httpx.AsyncClient", _FakeAsyncClient)
+
+    client = TestClient(app)
+
+    # 1. /v1/models lists both virtual Cortheon models and the discovered upstream model
+    models = client.get("/v1/models").json()["data"]
+    model_ids = {m["id"] for m in models}
+    assert {"cortheon", "cortheon:direct", "inkling-mini"}.issubset(model_ids)
+
+    # 2. Multimodal image_url uncouples directly to upstream (rewriting virtual model -> upstream)
+    r_vis = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "cortheon",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "Describe"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}]}],
+        },
+    )
+    assert r_vis.status_code == 200
+    assert r_vis.headers["X-Cortheon-Route"] == "passthrough"
+    assert r_vis.headers["X-Cortheon-Gate-Reason"] == "multimodal_vision"
+    assert passthrough_requests[-1][0].endswith("/chat/completions")
+    assert passthrough_requests[-1][1]["model"] == "inkling-mini"
+    assert len(solve_calls) == 0
+
+    # 3. Explicit raw upstream model uncouples directly
+    r_raw = client.post(
+        "/v1/chat/completions",
+        json={"model": "inkling-mini", "messages": [{"role": "user", "content": "Compute 2+2"}]},
+    )
+    assert r_raw.status_code == 200
+    assert r_raw.headers["X-Cortheon-Gate-Reason"] == "raw_upstream_model"
+    assert passthrough_requests[-1][1]["model"] == "inkling-mini"
+    assert len(solve_calls) == 0
+
+    # 4. Auto-routed direct & fast prompts uncouple to upstream without calling FlashForge.solve
+    r_fact = client.post(
+        "/v1/chat/completions",
+        json={"model": "cortheon", "messages": [{"role": "user", "content": "What is the capital of France?"}]},
+    )
+    assert r_fact.status_code == 200
+    assert r_fact.headers["X-Cortheon-Route"] == "direct"
+    assert r_fact.headers["X-Cortheon-Gate-Reason"] == "short_factual_guard"
+
+    r_hi = client.post(
+        "/v1/chat/completions",
+        json={"model": "cortheon", "messages": [{"role": "user", "content": "Hello!"}]},
+    )
+    assert r_hi.status_code == 200
+    assert r_hi.headers["X-Cortheon-Route"] == "fast"
+    assert r_hi.headers["X-Cortheon-Gate-Reason"] == "greeting_guard"
+    assert len(solve_calls) == 0
+
+    # 5. Escalated prompt invokes FlashForge.solve reusing precomputed_route and CLI config overrides
+    r_esc = client.post(
+        "/v1/chat/completions",
+        json={"model": "cortheon", "messages": [{"role": "user", "content": "Solve x^2 + 5x + 6 = 0 mod 17."}]},
+    )
+    assert r_esc.status_code == 200
+    assert len(solve_calls) == 1
+    assert solve_calls[-1]["precomputed_route"].mode == "reason"
+    assert solve_calls[-1]["code_hc2"] is False
+    assert solve_calls[-1]["reason_deep_escalate_budget"] == 10000
+
+    # 6. Anthropic /v1/messages uncouples tools, images, direct prompts, and /v1/messages/count_tokens
+    r_ant_tools = client.post(
+        "/v1/messages",
+        json={
+            "model": "cortheon",
+            "tools": [{"name": "bash", "input_schema": {"type": "object"}}],
+            "messages": [{"role": "user", "content": "list files"}],
+        },
+    )
+    assert r_ant_tools.status_code == 200
+    assert r_ant_tools.headers["X-Cortheon-Gate-Reason"] == "client_tools"
+    assert passthrough_requests[-1][0].endswith("/messages")
+
+    r_ant_vis = client.post(
+        "/v1/messages",
+        json={
+            "model": "cortheon",
+            "messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "data": "AAA"}}]}],
+        },
+    )
+    assert r_ant_vis.status_code == 200
+    assert r_ant_vis.headers["X-Cortheon-Gate-Reason"] == "multimodal_vision"
+
+    r_ant_dir = client.post(
+        "/v1/messages",
+        json={"model": "cortheon", "messages": [{"role": "user", "content": "What is the capital of France?"}]},
+    )
+    assert r_ant_dir.status_code == 200
+    assert r_ant_dir.headers["X-Cortheon-Route"] == "direct"
+
+    r_ant_ct = client.post(
+        "/v1/messages/count_tokens",
+        json={"model": "cortheon", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r_ant_ct.status_code == 200
+    assert passthrough_requests[-1][0].endswith("/messages/count_tokens")

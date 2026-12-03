@@ -728,6 +728,26 @@ class FlashForge:
             hardware_policy=policy,
         )
 
+    async def route(
+        self,
+        prompt: str,
+        *,
+        external_test_code: Optional[str] = None,
+    ) -> tuple[RouteDecision, ParallelismPolicy]:
+        """Probe backend capabilities and compute routing + hardware parallelism policy."""
+        await self.client.probe()
+        policy = await self.resolve_hardware_policy()
+        decision = await route_task(
+            self.client,
+            prompt,
+            has_external_tests=bool(external_test_code),
+            policy=policy,
+            gate_min_confidence=self.config.gate_min_confidence,
+            gate_min_margin=self.config.gate_min_margin,
+            strict_gates=self.config.strict_gates,
+        )
+        return decision, policy
+
     async def solve(
         self,
         prompt: str,
@@ -736,6 +756,7 @@ class FlashForge:
         external_test_code: Optional[str] = None,
         learn: bool = True,
         on_event: Optional[Any] = None,
+        precomputed_route: Optional[RouteDecision] = None,
     ) -> ForgeResult:
         t0 = time.perf_counter()
         self.client.reset_stats()
@@ -760,6 +781,8 @@ class FlashForge:
                 escalated=force_mode in ("code", "reason", "think"),
                 gate_reason="forced_mode",
             )
+        elif precomputed_route is not None:
+            decision = precomputed_route
         else:
             decision = await route_task(
                 self.client,

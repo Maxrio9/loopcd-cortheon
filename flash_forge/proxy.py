@@ -73,6 +73,32 @@ def _flatten_messages(messages: list[dict[str, Any]], system_text: str = "") -> 
     return "\n\n".join(parts).strip()
 
 
+_VIRTUAL_PREFIXES = ("cortheon", "flash-forge")
+
+
+def _is_virtual_model(model_req: str) -> bool:
+    clean = (model_req or "").strip()
+    return (not clean) or clean.startswith(_VIRTUAL_PREFIXES)
+
+
+def _has_multimodal_content(messages: Any) -> bool:
+    """Return True if any message contains non-text multimodal blocks (image/audio/video)."""
+    if not isinstance(messages, list):
+        return False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type", "")).lower()
+                if ptype in {"image_url", "image", "input_audio", "video_url"} or "image_url" in part or "image" in part:
+                    return True
+    return False
+
+
 def _select_mode(model_req: str) -> tuple[Optional[str], bool]:
     if model_req.endswith(":fast"):
         return "fast", False
@@ -215,6 +241,8 @@ def create_app(
     auto_probe_hardware: bool = False,
     strict_gates: bool = True,
     gate_min_confidence: float = 0.80,
+    code_hc2: bool = True,
+    reason_deep_escalate_budget: Optional[int] = 26000,
 ) -> FastAPI:
     forge_default: Optional[FlashForge] = None
     forge_deep: Optional[FlashForge] = None
@@ -251,6 +279,8 @@ def create_app(
                     model=upstream_model,
                     num_streams=num_streams,
                     deep=False,
+                    code_hc2=code_hc2,
+                    reason_deep_escalate_budget=reason_deep_escalate_budget,
                     record_flywheel=record_flywheel,
                     flywheel_path=flywheel_path,
                     hardware_profile=hardware_profile,
@@ -267,6 +297,8 @@ def create_app(
                     model=upstream_model,
                     num_streams=num_streams,
                     deep=True,
+                    code_hc2=code_hc2,
+                    reason_deep_escalate_budget=reason_deep_escalate_budget,
                     record_flywheel=record_flywheel,
                     flywheel_path=flywheel_path,
                     hardware_profile=hardware_profile,
@@ -354,16 +386,65 @@ def create_app(
             "cortheon:fast",
             "flash-forge",
         ]
+        data = [{"id": m, "object": "model", "created": now, "owned_by": "cortheon"} for m in ids]
+        try:
+            default_engine, _ = _ensure_engines()
+            caps = await default_engine.client.probe()
+            up_id = (getattr(caps, "model_id", "") or "").strip()
+            if up_id and up_id not in ids:
+                data.append({"id": up_id, "object": "model", "created": now, "owned_by": "upstream"})
+        except Exception:
+            pass
         return {
             "object": "list",
-            "data": [{"id": m, "object": "model", "created": now, "owned_by": "cortheon"} for m in ids],
+            "data": data,
         }
 
-    _VIRTUAL_PREFIXES = ("cortheon", "flash-forge")
     _rescued_fingerprints: set[str] = set()
 
-    async def _passthrough_openai(body: dict[str, Any]) -> Any:
-        """Transparently forward OpenAI client-side tool-calling loops (OMP, Pi, OpenCode, Cursor) to upstream.
+    def _passthrough_headers(route_header: Optional[str], gate_reason: Optional[str]) -> dict[str, str]:
+        hdrs: dict[str, str] = {}
+        if route_header:
+            hdrs["X-Cortheon-Route"] = route_header
+        if gate_reason:
+            hdrs["X-Cortheon-Gate-Reason"] = gate_reason
+        return hdrs
+
+    async def _forward_upstream(
+        endpoint_path: str,
+        fwd: dict[str, Any],
+        *,
+        route_header: Optional[str] = None,
+        gate_reason: Optional[str] = None,
+    ) -> Any:
+        upstream_endpoint = f"{upstream_url.rstrip('/')}{endpoint_path}"
+        hdrs = _passthrough_headers(route_header, gate_reason)
+        if not bool(fwd.get("stream", False)):
+            async with _passthrough_async_client(upstream_url) as client:
+                r = await client.post(upstream_endpoint, json=fwd)
+                return Response(
+                    content=r.content,
+                    status_code=r.status_code,
+                    media_type=r.headers.get("content-type", "application/json"),
+                    headers=hdrs,
+                )
+
+        async def _stream_upstream() -> AsyncIterator[bytes]:
+            async with _passthrough_async_client(upstream_url) as client:
+                async with client.stream("POST", upstream_endpoint, json=fwd) as r:
+                    async for chunk in r.aiter_bytes():
+                        if chunk:
+                            yield chunk
+
+        return StreamingResponse(_stream_upstream(), media_type="text/event-stream", headers=hdrs)
+
+    async def _passthrough_openai(
+        body: dict[str, Any],
+        *,
+        route_header: Optional[str] = None,
+        gate_reason: Optional[str] = None,
+    ) -> Any:
+        """Transparently forward OpenAI requests to upstream with optional death-spiral rescue.
         When `auto_rescue` is enabled and >= 2 consecutive failing tool outputs appear in the active turn,
         runs a fast clean-context B=3 Graveyard Backtracking diagnosis and injects it into the system prompt.
         """
@@ -390,26 +471,35 @@ def create_app(
                 except Exception:
                     pass
         req_model = str(fwd.get("model", ""))
-        if not req_model or req_model.startswith(_VIRTUAL_PREFIXES):
+        if _is_virtual_model(req_model) and caps.model_id:
             fwd["model"] = caps.model_id
-        upstream_endpoint = f"{upstream_url.rstrip('/')}/chat/completions"
-        if not bool(fwd.get("stream", False)):
-            async with _passthrough_async_client(upstream_url) as client:
-                r = await client.post(upstream_endpoint, json=fwd)
-                return Response(
-                    content=r.content,
-                    status_code=r.status_code,
-                    media_type=r.headers.get("content-type", "application/json"),
-                )
+        return await _forward_upstream(
+            "/chat/completions",
+            fwd,
+            route_header=route_header,
+            gate_reason=gate_reason,
+        )
 
-        async def _stream_upstream() -> AsyncIterator[bytes]:
-            async with _passthrough_async_client(upstream_url) as client:
-                async with client.stream("POST", upstream_endpoint, json=fwd) as r:
-                    async for chunk in r.aiter_bytes():
-                        if chunk:
-                            yield chunk
-
-        return StreamingResponse(_stream_upstream(), media_type="text/event-stream")
+    async def _passthrough_anthropic(
+        body: dict[str, Any],
+        *,
+        path: str = "/messages",
+        route_header: Optional[str] = None,
+        gate_reason: Optional[str] = None,
+    ) -> Any:
+        """Transparently forward Anthropic requests to upstream when tools, vision, raw model, or direct routing applies."""
+        default_engine, _ = _ensure_engines()
+        caps = await default_engine.client.probe()
+        fwd = dict(body)
+        req_model = str(fwd.get("model", ""))
+        if _is_virtual_model(req_model) and caps.model_id:
+            fwd["model"] = caps.model_id
+        return await _forward_upstream(
+            path,
+            fwd,
+            route_header=route_header,
+            gate_reason=gate_reason,
+        )
 
     # ------------------------------------------------------------------
     # OpenAI Chat Completions API (/v1/chat/completions)
@@ -418,23 +508,52 @@ def create_app(
     async def chat_completions(request: Request) -> Any:
         body = await request.json()
         if body.get("tools") or body.get("functions"):
-            return await _passthrough_openai(body)
+            return await _passthrough_openai(body, route_header="passthrough", gate_reason="client_tools")
         model_req = str(body.get("model", "cortheon"))
+        if not _is_virtual_model(model_req):
+            return await _passthrough_openai(body, route_header="passthrough", gate_reason="raw_upstream_model")
         messages = body.get("messages", [])
         stream = bool(body.get("stream", False))
 
         force_mode, is_deep = _select_mode(model_req)
-        if body.get("response_format") is not None and force_mode is None:
-            return await _passthrough_openai(body)
+        if force_mode is None:
+            if body.get("response_format") is not None:
+                return await _passthrough_openai(body, route_header="passthrough", gate_reason="response_format")
+            if _has_multimodal_content(messages):
+                return await _passthrough_openai(body, route_header="passthrough", gate_reason="multimodal_vision")
 
         prompt = _flatten_messages(messages)
         default_engine, deep_engine = _ensure_engines()
         engine = deep_engine if is_deep else default_engine
+        precomputed_route = None
+        if force_mode is None:
+            decision, _ = await engine.route(prompt)
+            if decision.mode in ("direct", "fast"):
+                cockpit_bus.publish(
+                    {
+                        "engine": decision.mode,
+                        "event": "passthrough",
+                        "gate_reason": decision.gate_reason,
+                        "summary": f"uncoupled -> upstream ({decision.gate_reason})",
+                    }
+                )
+                return await _passthrough_openai(
+                    body,
+                    route_header=decision.mode,
+                    gate_reason=decision.gate_reason,
+                )
+            precomputed_route = decision
+
         cid = f"chatcmpl-ff-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
 
         if not stream:
-            result = await engine.solve(prompt, force_mode=force_mode, on_event=cockpit_bus.publish)  # type: ignore[arg-type]
+            result = await engine.solve(
+                prompt,
+                force_mode=force_mode,
+                precomputed_route=precomputed_route,  # type: ignore[arg-type]
+                on_event=cockpit_bus.publish,
+            )
             _record_solve_to_cockpit(cid, result)
             reply_text, meta = _format_reply_and_meta(result)
             usage = {
@@ -471,7 +590,14 @@ def create_app(
                 except asyncio.QueueFull:
                     pass
 
-            solve_task = asyncio.create_task(engine.solve(prompt, force_mode=force_mode, on_event=_on_ev))  # type: ignore[arg-type]
+            solve_task = asyncio.create_task(
+                engine.solve(
+                    prompt,
+                    force_mode=force_mode,  # type: ignore[arg-type]
+                    precomputed_route=precomputed_route,
+                    on_event=_on_ev,
+                )
+            )
             try:
                 while not solve_task.done():
                     if await request.is_disconnected():
@@ -525,21 +651,24 @@ def create_app(
     # ------------------------------------------------------------------
     # Anthropic Messages API (/v1/messages) — Drop-in for Claude Code & SDKs!
     # ------------------------------------------------------------------
+    @app.post("/v1/messages/count_tokens")
+    async def anthropic_count_tokens(request: Request) -> Any:
+        body = await request.json()
+        return await _passthrough_anthropic(
+            body,
+            path="/messages/count_tokens",
+            route_header="passthrough",
+            gate_reason="count_tokens",
+        )
+
     @app.post("/v1/messages")
     async def anthropic_messages(request: Request) -> Any:
         body = await request.json()
         if body.get("tools"):
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "type": "error",
-                    "error": {
-                        "type": "invalid_request_error",
-                        "message": "FlashForge virtual synthesis models do not yet support Anthropic client-side `tools`; use `flash-forge replica` for autonomous tool execution or call without `tools`.",
-                    },
-                },
-            )
+            return await _passthrough_anthropic(body, route_header="passthrough", gate_reason="client_tools")
         model_req = str(body.get("model", "flash-forge"))
+        if not _is_virtual_model(model_req):
+            return await _passthrough_anthropic(body, route_header="passthrough", gate_reason="raw_upstream_model")
         messages = body.get("messages", [])
         sys_raw = body.get("system", "")
         if isinstance(sys_raw, list):
@@ -548,14 +677,41 @@ def create_app(
             sys_text = str(sys_raw or "")
         stream = bool(body.get("stream", False))
 
-        prompt = _flatten_messages(messages, system_text=sys_text)
         force_mode, is_deep = _select_mode(model_req)
+        if force_mode is None and _has_multimodal_content(messages):
+            return await _passthrough_anthropic(body, route_header="passthrough", gate_reason="multimodal_vision")
+
+        prompt = _flatten_messages(messages, system_text=sys_text)
         default_engine, deep_engine = _ensure_engines()
         engine = deep_engine if is_deep else default_engine
+        precomputed_route = None
+        if force_mode is None:
+            decision, _ = await engine.route(prompt)
+            if decision.mode in ("direct", "fast"):
+                cockpit_bus.publish(
+                    {
+                        "engine": decision.mode,
+                        "event": "passthrough",
+                        "gate_reason": decision.gate_reason,
+                        "summary": f"uncoupled -> upstream ({decision.gate_reason})",
+                    }
+                )
+                return await _passthrough_anthropic(
+                    body,
+                    route_header=decision.mode,
+                    gate_reason=decision.gate_reason,
+                )
+            precomputed_route = decision
+
         mid = f"msg_ff_{uuid.uuid4().hex[:16]}"
 
         if not stream:
-            result = await engine.solve(prompt, force_mode=force_mode, on_event=cockpit_bus.publish)  # type: ignore[arg-type]
+            result = await engine.solve(
+                prompt,
+                force_mode=force_mode,  # type: ignore[arg-type]
+                precomputed_route=precomputed_route,
+                on_event=cockpit_bus.publish,
+            )
             _record_solve_to_cockpit(mid, result)
             reply_text, meta = _format_reply_and_meta(result)
             in_tok = result.token_stats.get("prompt_tokens", 0)
@@ -583,7 +739,14 @@ def create_app(
                     "usage": {"input_tokens": 0, "output_tokens": 0},
                 },
             }) + "\n\n"
-            solve_task = asyncio.create_task(engine.solve(prompt, force_mode=force_mode, on_event=cockpit_bus.publish))  # type: ignore[arg-type]
+            solve_task = asyncio.create_task(
+                engine.solve(
+                    prompt,
+                    force_mode=force_mode,  # type: ignore[arg-type]
+                    precomputed_route=precomputed_route,
+                    on_event=cockpit_bus.publish,
+                )
+            )
             try:
                 while not solve_task.done():
                     if await request.is_disconnected():
