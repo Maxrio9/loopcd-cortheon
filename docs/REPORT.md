@@ -84,6 +84,14 @@
 
 | Arm | Suite | Pass | Status | Med wall | Med tok |
 |---|---|---:|---|---:|---:|
+| `hc_fast_first_gate` | `lcb_hard` | 29/60 (48.3%) | DONE | 160.3s | 22716 |
+| `hc_fast_first_gate` | `aime26` | 26/30 (86.7%) | DONE | 27.9s | 4500 |
+| `hc_fast_first_gate` | `hmmt_feb26` | 18/30 (60.0%) | DONE | 36.0s | 6024 |
+| `hc_fast_first_gate` | `open_ended` | 9/10 (90.0%) | DONE | 50.4s | 7750 |
+| `hc_loopcd_035` | `lcb_hard` | 25/60 (41.7%) | DONE | 152.5s | 22706 |
+| `hc_loopcd_035` | `aime26` | 28/30 (93.3%) | DONE | 23.8s | 4878 |
+| `hc_loopcd_035` | `hmmt_feb26` | 18/30 (60.0%) | DONE | 32.2s | 5556 |
+| `hc_loopcd_035` | `open_ended` | 7/10 (70.0%) | DONE | 57.7s | 8197 |
 | `hc_tight_fast` | `lcb_hard` | 28/60 (46.7%) | DONE | 160.8s | 22668 |
 | `hc_tight_fast` | `aime26` | 26/30 (86.7%) | DONE | 31.7s | 5925 |
 | `hc_tight_fast` | `hmmt_feb26` | 22/30 (73.3%) | DONE | 35.2s | 6024 |
@@ -91,14 +99,25 @@
 | `hc_v4_c4_parallel` | `lcb_hard` | 23/60 (38.3%) | DONE | 161.8s | 22581 |
 | `hc_v4_c4_parallel` | `aime26` | 28/30 (93.3%) | DONE | 29.1s | 4662 |
 | `hc_v4_c4_parallel` | `hmmt_feb26` | 20/30 (66.7%) | DONE | 36.7s | 6195 |
-| `hc_v4_c4_parallel` | `open_ended` | 2/3 (66.7%) | PARTIAL (3/10) | 62.4s | 8197 |
+| `hc_v4_c4_parallel` | `open_ended` | 8/10 (80.0%) | DONE | 48.5s | 7994 |
 
 | Comparison | N | Base | Candidate | Delta (95% CI) | +/− | McNemar p | Wall ratio (both) | Tok ratio | Call ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `hc_fast_first_gate` vs `cortheon_gated_loopcd` (common D3 items) | 130 | 86/130 (66.2%) | 82/130 (63.1%) | -3.1 pp [-7.7, +1.5] | 3/7 | 0.3438 | 0.876x (79) | 0.899x | 0.987x |
+| `hc_loopcd_035` vs `cortheon_gated_loopcd` (common D3 items) | 130 | 86/130 (66.2%) | 78/130 (60.0%) | -6.2 pp [-12.3, +0.0] | 4/12 | 0.0768 | 0.839x (74) | 0.908x | 0.934x |
 | `hc_tight_fast` vs `cortheon_gated_loopcd` (common D3 items) | 130 | 86/130 (66.2%) | 85/130 (65.4%) | -0.8 pp [-6.2, +4.6] | 6/7 | 1.0000 | 0.876x (79) | 0.905x | 0.924x |
-| `hc_v4_c4_parallel` vs `cortheon_gated_loopcd` (common D3 items) | 123 | 80/123 (65.0%) | 73/123 (59.3%) | -5.7 pp [-11.4, +0.0] | 3/10 | 0.0923 | 0.922x (70) | 0.954x | 0.969x |
+| `hc_v4_c4_parallel` vs `cortheon_gated_loopcd` (common D3 items) | 130 | 86/130 (66.2%) | 79/130 (60.8%) | -5.4 pp [-10.8, +0.0] | 3/10 | 0.0923 | 0.922x (76) | 0.954x | 0.971x |
 
 ## 5. Desktop D4: Upstream `Cortheon v2.6.0` Head-to-Head
 
-_Staged to run immediately after Phase D3 completes._
+| Arm | Suite | Pass | Status | Med wall | Med tok |
+|---|---|---:|---|---:|---:|
+| `v26_gated_loopcd` | `lcb_hard` | 21/60 (35.0%) | DONE | 159.2s | 22918 |
+| `v26_gated_loopcd` | `aime26` | 28/30 (93.3%) | DONE | 22.5s | 4096 |
+| `v26_gated_loopcd` | `hmmt_feb26` | 22/30 (73.3%) | DONE | 31.8s | 6026 |
+| `v26_gated_loopcd` | `open_ended` | 8/10 (80.0%) | DONE | 52.9s | 8068 |
+
+| Comparison | N | Base | Candidate | Delta (95% CI) | +/− | McNemar p | Wall ratio (both) | Tok ratio | Call ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v26_gated_loopcd` vs `cortheon_gated_loopcd` (v2.6.0 vs v2.4.0) | 130 | 86/130 (66.2%) | 79/130 (60.8%) | -5.4 pp [-10.8, +0.0] | 3/10 | 0.0923 | 0.912x (76) | 0.955x | 0.987x |
 
