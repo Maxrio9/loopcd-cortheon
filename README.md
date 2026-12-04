@@ -14,6 +14,16 @@ Reasoning models can get stuck thinking in circles: re-checking the same step or
 
 What you actually wait for is **time until a verified, working answer**. Even though LoopCD-Logits lowers raw single-stream decode speed slightly (`11–18%`), real agent loops finish faster with fewer tokens, and hard tasks solve dramatically more often.
 
+## Start Here (Repo Map)
+
+| Goal | Where to look |
+|---|---|
+| **Run the stack right now** | [Quickstart](#quickstart) · [`GETTING_STARTED.md`](GETTING_STARTED.md) |
+| **See where we started → every patch → exact gains** | [`docs/HOW_WE_GOT_HERE.md`](docs/HOW_WE_GOT_HERE.md) · [`patches/README.md`](patches/README.md) |
+| **Skip already-tested dead ends** | [`docs/EXPERIMENTS_AND_DECISIONS.md`](docs/EXPERIMENTS_AND_DECISIONS.md) · [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md) |
+| **Build on isolated wins & inference optimizations** | [Promising Isolated Wins](docs/HOW_WE_GOT_HERE.md#4-promising-isolated-wins-not-yet-integrated-in-main) · [Inference Optimization Roadmap](docs/HOW_WE_GOT_HERE.md#5-inference-optimization-roadmap-for-this-stack) |
+| **Inspect verified benchmarks & raw JSONLs** | [`docs/REPORT.md`](docs/REPORT.md) · [`results/history/`](results/history) · [`07_spark_adapter_cortheon_20261203`](results/history/07_spark_adapter_cortheon_20261203/README.md) |
+
 ## What you get
 
 All numbers below are paired measurements in [`docs/REPORT.md`](docs/REPORT.md) on **Inkling 2 Mini** (`EXL3 4.0 bpw` + DFlash2) on a single **32 GB RTX PRO 4500 Blackwell**:
@@ -147,7 +157,33 @@ See [`patches/README.md`](patches/README.md) for patch-by-patch details.
 | SuperGPQA | 28/60 (46.7%) | 38/60 (63.3%) | |
 | Open-ended synthesis (`n=10`) | 0/10 (`4/10` at 16K) | 9/10 | `50.1 s` vs `80.2 s` median at 16K (−52% tokens) |
 
-Full paired statistics, confidence intervals, raw receipts, negative ablations (including `LoopCD-Hidden`, kernel hill-climb ledger, `last_loop` KV tradeoffs, raw `CodeForge` budget traps, and Spark adapter+Cortheon Phase 2D receipts) live in [`docs/REPORT.md`](docs/REPORT.md), [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), [`docs/EXPERIMENTS_AND_DECISIONS.md`](docs/EXPERIMENTS_AND_DECISIONS.md), and [`results/`](results) ([`results/history/`](results/history)).
+Full paired statistics, confidence intervals, raw receipts, negative ablations (including `LoopCD-Hidden`, kernel hill-climb ledger, `last_loop` KV tradeoffs, raw `CodeForge` budget traps, and Spark adapter+Cortheon Phase 2D receipts) live in [`docs/HOW_WE_GOT_HERE.md`](docs/HOW_WE_GOT_HERE.md), [`docs/REPORT.md`](docs/REPORT.md), [`docs/FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), [`docs/EXPERIMENTS_AND_DECISIONS.md`](docs/EXPERIMENTS_AND_DECISIONS.md), and [`results/`](results) ([`results/history/`](results/history)).
+
+## Where We Started → How We Got Here
+
+We started from upstream [`ashhart/TensorFold`](https://github.com/ashhart/TensorFold) + [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) + raw [`ashhart/Cortheon`](https://github.com/ashhart/Cortheon). Out of the box, plain `Inkling-2-Mini` stalled in multi-turn loops (`16/36` EXL3; `0/10` open-ended at `8K`), while raw Cortheon ignored Inkling's `<|end_message|>` think-close tag (`231/267` math caps burned), lost `-20 pp` on `LCB v6 hard` (`14/60` vs `26/60`), misrouted `10/10` MCQs and `8/10` IFBench prompts, and took a `-30%` raw decode hit from unbatched `LoopCD` `unembed` reads.
+
+Five focused layers turned that baseline into `main` (see [`docs/HOW_WE_GOT_HERE.md`](docs/HOW_WE_GOT_HERE.md) for every delta and receipt):
+1. **Think-close & `LoopCD-Logits 0.5` + Kernel Hill-Climb (`Maxrio9/TensorFold` `f69e94bd4`):** `#5362` think-close fix (`+15 pp` math), bitwise-verified pass-1 coda contrasting (`5,492/5,492` FP32 match), `skip_ref_head` + batched `[final; ref]` LM head + online softmax (`161.4 → 568.0 tok/s` `C=1..16` on `4.0bpw` EXL3) → EXL3 agents `16/36 → 20/36` (`-49.5%` Python REPL time), NVFP4 agents `14/36 → 20/36`.
+2. **SM-Aware EXL3 Kernels, CUDA Round Profiler & Patch `0050` ([`patches/tensorfold-v5-sm-aware/`](patches/tensorfold-v5-sm-aware)):** Pre-applied on branch `inkling2-mini-sm-aware` (`453914542`), rescuing `6/6` stray tool/code calls on both DGX Sparks (`6/6` bit-identical hashes).
+3. **`CodeForge` `CF-2` & `ReasonForge` `cf3b` ([`flash_forge/`](flash_forge)):** Pruning `w3_repair` + `Red-Team` while keeping `code_hc2=True` pushed `LCB v6 hard` from `14/60 → 28/60 (46.7%)` (`p=0.00012`); low-T PAL + `26k` conditional `deep_escalate` lifted AIME26 to `28/30` and HMMT26 to `26/30` at `-64..-65.6%` median tokens.
+4. **Default-`direct` Router + Hardware Gate ([`router.py`](flash_forge/router.py), [`hardware.py`](flash_forge/hardware.py)):** Fixed MCQ/constraint misroutes (`94/94 = 100%` live routing, `0/44` false escalations) and scaled streams by `ScalingCurve` (`+14.0 pp` across `336` paired D2 tasks, `p < 0.0001`; `0/10 → 9/10` open-ended).
+5. **Strict `bwrap` Sandbox & Upstream `v2.8.0` Upgrade ([`sandbox.py`](flash_forge/sandbox.py)):** Restricted `ro_paths` allow-list (blocking `~/.ssh`), added universal client-side `stray_rescue.py`, fixed `SIGALRM` worker-thread `math_verify`, and rebased onto `Cortheon v2.8.0`.
+
+## Building On This Repo (Isolated Wins & Inference Optimization)
+
+We did **not** fold half-tested ideas blindly into `main`. Several findings already show clear signal in isolated receipts and are left open for contributors to validate end-to-end (details in [`docs/HOW_WE_GOT_HERE.md`](docs/HOW_WE_GOT_HERE.md#4-promising-isolated-wins-not-yet-integrated-in-main)):
+
+- **Isolated / Not Yet Integrated Into `main` Defaults:**
+  - **Self-router math under-escalation on unadapted weights *(isolated DGX Spark diagnostic — not yet implemented in `router.py`)*:** `ReasonForge` scored `12/12 (100%)` on `aime26` and `13/16 (81.2%)` on `hmmt_feb26` when escalated on base NVFP4, yet the router left `32/60` base math prompts in `direct_default` (`65.6%`). Adding a Stage-0 Olympiad-math trigger is untested but high-leverage.
+  - **Adapter + `LoopCD` + `Gated Cortheon` stacking *(isolated DGX Spark NVFP4 receipts; see [`07_spark_adapter_cortheon_20261203`](results/history/07_spark_adapter_cortheon_20261203/README.md))*:** `mo_prime_cortheon` hit **`30/30 (100%)` `aime26`** in `0.870×` wall time vs base and cut `lcb_hard` (`0.215×` wall) and `ifbench` (`0.498×` wall) by `2×–4.6×`; meanwhile `pi-plus-prime` shows the saturation boundary where single-pass already gets `28/30` & `22/30`.
+  - **`hc_tight_fast` (`num_streams=3, code_hc2=True`) *(isolated Desktop D3 receipt — `main` default stays `4`)*:** Matched `85/130` vs `86/130` (`p=1.0`) at `0.876×` wall time and `0.905×` tokens.
+  - **Decode MoE pruning (`Patch 0004`, default OFF) & multi-GPU `v2.8.0` (`SkillForge` + parallel `CodeForge v9`):** Flags (`TF_INKLING2_MOE_TOPK`, `TF_INKLING2_MOE_BATCH_PRUNE`) and `v2.8.0` code paths exist and pass unit tests, but remain untested end-to-end on full multi-suite `Inkling-2-Mini` runs.
+- **High-Leverage Inference Optimization Targets ([Roadmap](docs/HOW_WE_GOT_HERE.md#5-inference-optimization-roadmap-for-this-stack)):**
+  1. **Cut the `0.922 GB` BF16 `unembed` read in `LoopCD-Logits`:** Two-stage top-`K` shortlist or `FP8`/`INT8` quantized pass-1 reference `unembed`, plus fused `[final; ref]` online-softmax GEMM epilogue (`TF_INKLING2_PROFILE_ROUND=1`).
+  2. **Cross-stream KV prefix sharing across Cortheon waves:** Reuse identical system + problem KV pages across the `3–4` parallel streams in `ReasonForge`/`CodeForge`/`ThinkForge` and release pages immediately on Wave-1 early abort.
+  3. **`DFlash2` × `LoopCD=0.5` co-tuning & `sm_121`/`sm_120` `C=2` scaling:** Pushing single-card `curve.speedup_c2` above `1.50×` (currently `1.10–1.29×`) unlocks parallel `CodeForge v9` without slowing single-GPU Python.
+  4. **`LoopCD-Logits` on `varloop` (`2`- vs `3`-pass) & selective `last_loop` KV:** Combine `+34%` 2-pass decode and `50%` KV savings without hurting `two_hop` long-context fidelity.
 
 ## Branches
 
@@ -157,7 +193,7 @@ Full paired statistics, confidence intervals, raw receipts, negative ablations (
 ## Repository layout
 
 - [`flash_forge/`](flash_forge) & [`cortheon/`](cortheon): Gated Cortheon routing, hardware gating, stray rescue, sandboxed execution (`SECURITY.md`), proxy, and CLI.
-- [`docs/`](docs): [`REPORT.md`](docs/REPORT.md), [`FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), and [`EXPERIMENTS_AND_DECISIONS.md`](docs/EXPERIMENTS_AND_DECISIONS.md) (chronological log of everything tested, rejected, and kept).
+- [`docs/`](docs): [`HOW_WE_GOT_HERE.md`](docs/HOW_WE_GOT_HERE.md) (origin → patches → isolated wins → inference optimization roadmap), [`REPORT.md`](docs/REPORT.md), [`FAILURES_AND_LESSONS.md`](docs/FAILURES_AND_LESSONS.md), and [`EXPERIMENTS_AND_DECISIONS.md`](docs/EXPERIMENTS_AND_DECISIONS.md) (chronological log of everything tested, rejected, and kept).
 - [`patches/`](patches/README.md): Unified CUDA/TensorFold SM-aware + Patch 0050 series (`tensorfold-v5-sm-aware/`).
 - [`scripts/`](scripts): Paired evaluation runners and `analyze_loopcd_cortheon.py` (rebuilds `docs/REPORT.md` from receipts).
 - [`results/`](results): Raw JSON/JSONL receipts (`desktop_d1..d4`, `spark_stage3_gates_probes`) plus full chronological archive in [`results/history/`](results/history).
