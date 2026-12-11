@@ -5,12 +5,13 @@ and zero-weight episodic reflexion learning.
 from __future__ import annotations
 
 from collections import Counter
+import dataclasses
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .client import CallSpec, TensorFoldClient
+from .client import CallSpec, TensorFoldClient, _QWEN4_RE, direct_sampling_for_model
 from .code_forge import CodeCandidate, CodeForgeTrace, solve_code
 from .flywheel import record_live_trace
 from .hardware import (
@@ -52,9 +53,11 @@ class ForgeConfig:
     scaling_curve: Optional[ScalingCurve] = None
     auto_probe_hardware: bool = False
     strict_gates: bool = True
-    gate_min_confidence: float = 0.80
+    gate_min_confidence: float = 0.60
     gate_min_margin: float = 0.35
     code_speedup_threshold: float = 1.50
+    code_speedup_c4_threshold: float = 1.65
+    code_abs_c4_tok_s_threshold: float = 400.0
     direct_thinking_budget: int = 6000
     direct_max_tokens: int = 8192
     fallback_to_direct_on_error: bool = True
@@ -63,6 +66,19 @@ class ForgeConfig:
     card_free: bool = False
     active_repl_probe: bool = False
     playbook_path: Optional[Path] = None
+    stream: bool = False
+    speculative: Optional[bool] = None
+    adaptive_compute: bool = False
+    max_pal_repairs: int = 1
+    extra_rules: list[str] = field(default_factory=list)
+    # LoopCD is deactivated by default (pure Cortheon over standard /v1/chat/completions).
+    loopcd_enabled: bool = False
+    loopcd_logits: Optional[float] = None
+    # Qwen4-35B-A3B hard code needs ~30K reasoning tokens when run directly on single-GPU/unoracled.
+    qwen4_direct_code_thinking_budget: int = 32768
+    qwen4_direct_code_max_tokens: int = 45120
+    basalt_answer_room: Optional[str] = None
+    require_secondary_confirm: bool = False
 
 
 def _native_direct_spec(
@@ -72,19 +88,21 @@ def _native_direct_spec(
     seed: int = 1,
     thinking_budget: int = 6000,
     max_tokens: int = 8192,
+    model_id: str = "",
 ) -> CallSpec:
+    temperature, top_p, top_k = direct_sampling_for_model(model_id)
     return CallSpec(
         messages=[{"role": "user", "content": prompt}],
         tag=tag,
         max_tokens=max_tokens,
-        temperature=1.0,
-        top_p=1.0,
-        top_k=0,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
         min_p=0,
         seed=seed,
         enable_thinking=True,
         thinking_budget=thinking_budget,
-        reasoning_effort="high",
+        reasoning_effort=None if thinking_budget >= 16384 else "high",
         loop_guard=False,
     )
 
@@ -196,6 +214,10 @@ class ForgeResult:
     hardware_policy: Optional[ParallelismPolicy] = None
     fallback_used: bool = False
     error: Optional[str] = None
+    cancelled_calls: int = 0
+    usage_complete: bool = True
+    partial_completion_tokens: int = 0
+    spec_hits: int = 0
 
 
 SolveResult = ForgeResult
@@ -369,12 +391,18 @@ class FlashForge:
             api_key=self.config.api_key,
             timeout_s=self.config.request_timeout_s,
             max_parallel=max(8, self.config.num_streams),
+            stream=self.config.stream,
+            loopcd_enabled=self.config.loopcd_enabled,
+            loopcd_logits=self.config.loopcd_logits,
+            basalt_answer_room=self.config.basalt_answer_room,
         )
         self.referee_client = (
             TensorFoldClient(
                 base_url=self.config.referee_url,
                 api_key=self.config.api_key,
                 timeout_s=self.config.request_timeout_s,
+                loopcd_enabled=self.config.loopcd_enabled,
+                basalt_answer_room=self.config.basalt_answer_room,
             )
             if self.config.referee_url
             else None
@@ -397,10 +425,12 @@ class FlashForge:
         if getattr(self.client, "_caps", None) is None:
             await self.client.probe()
         is_tf = getattr(self.client, "_is_tensorfold", True)
+        is_local_engine = bool(getattr(self.client, "_is_basalt", False) or getattr(self.client, "_is_llamacpp", False))
         resolved = infer_hardware_profile(
             self.config.base_url,
             self.config.hardware_profile,
             is_tensorfold=is_tf,
+            is_local_engine=is_local_engine,
         )
         scaling = self.config.scaling_curve
         if scaling is None and self.config.auto_probe_hardware and resolved == "single_gpu":
@@ -411,7 +441,18 @@ class FlashForge:
             deep=self.config.deep,
             scaling=scaling,
             code_speedup_threshold=self.config.code_speedup_threshold,
+            code_speedup_c4_threshold=self.config.code_speedup_c4_threshold,
+            code_abs_c4_tok_s_threshold=self.config.code_abs_c4_tok_s_threshold,
         )
+        if _QWEN4_RE.search(self._current_model_id()):
+            pol = self._hardware_policy
+            if pol.direct_code_thinking_budget < self.config.qwen4_direct_code_thinking_budget:
+                self._hardware_policy = dataclasses.replace(
+                    pol,
+                    direct_code_thinking_budget=self.config.qwen4_direct_code_thinking_budget,
+                    direct_code_max_tokens=max(pol.direct_code_max_tokens, self.config.qwen4_direct_code_max_tokens),
+                    summary=pol.summary + f"; qwen4_direct_code={self.config.qwen4_direct_code_thinking_budget}",
+                )
         return self._hardware_policy
 
     async def __aenter__(self) -> "FlashForge":
@@ -525,6 +566,7 @@ class FlashForge:
         emit: Callable[[dict[str, Any]], None],
         tag: str = "direct_pass",
         fallback_used: bool = False,
+        seed: Optional[int] = None,
     ) -> ForgeResult:
         if decision.budget_profile == "direct_code":
             thinking_budget = policy.direct_code_thinking_budget
@@ -546,11 +588,14 @@ class FlashForge:
             _native_direct_spec(
                 prompt,
                 tag=tag,
+                seed=(1 if seed is None else int(seed)),
                 thinking_budget=thinking_budget,
                 max_tokens=max_tokens,
+                model_id=self._current_model_id(),
             )
         )
         wall_s = time.perf_counter() - t0
+        stats, cancelled, complete, partial = self._usage_fields()
         emit(
             {
                 "engine": "direct",
@@ -558,18 +603,23 @@ class FlashForge:
                 "elapsed_s": wall_s,
                 "summary": "direct fallback complete" if fallback_used else "direct pass complete",
                 "verified": False,
+                "cancelled_calls": cancelled,
+                "usage_complete": complete,
             }
         )
         return ForgeResult(
             mode="direct",
             answer=res.content,
             wall_s=wall_s,
-            token_stats=self.client.stats_dict(),
+            token_stats=stats,
             verified=False,
             route_decision=decision,
             hardware_policy=policy,
             fallback_used=fallback_used,
             error=(None if res.ok else (res.raw_error or "direct_call_failed")),
+            cancelled_calls=cancelled,
+            usage_complete=complete,
+            partial_completion_tokens=partial,
         )
 
     async def _fallback_to_direct(
@@ -582,6 +632,7 @@ class FlashForge:
         policy: ParallelismPolicy,
         t0: float,
         emit: Callable[[dict[str, Any]], None],
+        seed: Optional[int] = None,
     ) -> ForgeResult:
         emit({"engine": from_mode, "event": "fallback", "reason": reason})
         fb_decision = RouteDecision(
@@ -602,6 +653,7 @@ class FlashForge:
             emit=emit,
             tag="direct_fallback",
             fallback_used=True,
+            seed=seed,
         )
 
     async def _run_escalated_mode(
@@ -616,6 +668,7 @@ class FlashForge:
         learn: bool,
         on_event: Optional[Any],
         emit: Callable[[dict[str, Any]], None],
+        seed: Optional[int] = None,
     ) -> ForgeResult:
         if mode == "code":
             code_kwargs: dict[str, Any] = (
@@ -636,6 +689,8 @@ class FlashForge:
                     "deep": self.config.deep,
                 }
             )
+            if seed is not None:
+                code_kwargs["seed"] = int(seed)
             trace: CodeForgeTrace = await solve_code(
                 client=self.client,
                 skills=self.skills,
@@ -678,18 +733,22 @@ class FlashForge:
                 emit({"engine": "code", "event": "flywheel_recorded", "domain": "code"})
             fence = getattr(trace, "target_language", None) or "python"
             formatted = f"```{fence}\n{trace.winner_code}\n```" if (trace.winner_code or "").strip() else ""
+            stats, cancelled, complete, partial = self._usage_fields(trace)
             return ForgeResult(
                 mode="code",
                 answer=formatted,
                 code=trace.winner_code,
                 raw_trace=trace,
                 wall_s=time.perf_counter() - t0,
-                token_stats=self.client.stats_dict(),
+                token_stats=stats,
                 lesson_learned=lesson,
                 verified=trace.verified,
                 flywheel_recorded=flywheel_recorded,
                 route_decision=decision,
                 hardware_policy=policy,
+                cancelled_calls=cancelled,
+                usage_complete=complete,
+                partial_completion_tokens=partial,
             )
 
         if mode == "lean":
@@ -702,16 +761,20 @@ class FlashForge:
             )
             wall_s = time.perf_counter() - t0
             formatted = f"```lean\n{ltrace.winner_code}\n```" if ltrace.winner_code else ""
+            stats, cancelled, complete, partial = self._usage_fields(ltrace)
             return ForgeResult(
                 mode="lean",
                 answer=formatted,
                 code=ltrace.winner_code,
                 raw_trace=ltrace,
                 wall_s=wall_s,
-                token_stats=self.client.stats_dict(),
+                token_stats=stats,
                 verified=bool(ltrace.verified),
                 route_decision=decision,
                 hardware_policy=policy,
+                cancelled_calls=cancelled,
+                usage_complete=complete,
+                partial_completion_tokens=partial,
             )
 
         if mode == "think":
@@ -725,12 +788,15 @@ class FlashForge:
             )
             wall_s = time.perf_counter() - t0
             think_verified = bool(ttrace.quant_verified)
+            stats, cancelled, complete, partial = self._usage_fields(ttrace)
             emit(
                 {
                     "engine": "think",
                     "event": "done",
                     "elapsed_s": round(wall_s, 2),
                     "verified": think_verified,
+                    "cancelled_calls": cancelled,
+                    "usage_complete": complete,
                     "summary": "council synthesis complete",
                 }
             )
@@ -739,10 +805,13 @@ class FlashForge:
                 answer=ttrace.final_answer,
                 raw_trace=ttrace,
                 wall_s=wall_s,
-                token_stats=self.client.stats_dict(),
+                token_stats=stats,
                 verified=think_verified,
                 route_decision=decision,
                 hardware_policy=policy,
+                cancelled_calls=cancelled,
+                usage_complete=complete,
+                partial_completion_tokens=partial,
             )
 
         # mode == "reason"
@@ -754,12 +823,17 @@ class FlashForge:
             num_wave1_streams=policy.reason_streams,
             sandbox_timeout_s=self.config.sandbox_timeout_s,
             deep=self.config.deep,
+            max_pal_repairs=self.config.max_pal_repairs,
             skill_forge=self.skill_forge if self.config.enable_skill_forge else None,
             card_free=self.config.card_free,
             active_repl_probe=self.config.active_repl_probe,
+            speculative=self.config.speculative,
+            adaptive_compute=self.config.adaptive_compute,
+            extra_rules=self.config.extra_rules,
             on_event=on_event,
             answer_room=self.config.reason_answer_room,
             deep_escalate_budget=self.config.reason_deep_escalate_budget,
+            seed=seed,
         )
         if self.config.enable_skill_forge and rtrace.used_bullet_ids:
             self.skill_forge.playbook.record_outcome(rtrace.used_bullet_ids, succeeded=bool(rtrace.verified))
@@ -789,17 +863,22 @@ class FlashForge:
         flywheel_recorded = self._maybe_record_flywheel(prompt, rtrace)
         if flywheel_recorded:
             emit({"engine": "reason", "event": "flywheel_recorded", "domain": "math"})
+        stats, cancelled, complete, partial = self._usage_fields(rtrace)
         return ForgeResult(
             mode="reason",
             answer=rtrace.final_answer,
             raw_trace=rtrace,
             wall_s=time.perf_counter() - t0,
-            token_stats=self.client.stats_dict(),
+            token_stats=stats,
             lesson_learned=lesson,
             verified=rtrace.verified,
             flywheel_recorded=flywheel_recorded,
             route_decision=decision,
             hardware_policy=policy,
+            cancelled_calls=cancelled,
+            usage_complete=complete,
+            partial_completion_tokens=partial,
+            spec_hits=int(getattr(rtrace, "spec_hits", 0) or 0),
         )
 
     async def route(
@@ -819,8 +898,23 @@ class FlashForge:
             gate_min_confidence=self.config.gate_min_confidence,
             gate_min_margin=self.config.gate_min_margin,
             strict_gates=self.config.strict_gates,
+            require_secondary_confirm=self.config.require_secondary_confirm,
         )
         return decision, policy
+
+    def _usage_fields(self, raw_trace: Any = None) -> tuple[dict[str, int], int, bool, int]:
+        stats = dict(self.client.stats_dict())
+        client_cancelled = int(stats.get("cancelled_calls", 0))
+        trace_cancelled = int(getattr(raw_trace, "cancelled_calls", 0) or 0) if raw_trace is not None else 0
+        cancelled = max(client_cancelled, trace_cancelled)
+        stats["cancelled_calls"] = cancelled
+        partial = max(
+            int(stats.get("partial_completion_tokens", 0)),
+            int(getattr(raw_trace, "partial_completion_tokens", 0) or 0) if raw_trace is not None else 0,
+        )
+        if partial > 0:
+            stats["partial_completion_tokens"] = partial
+        return stats, cancelled, (cancelled == 0), partial
 
     async def solve(
         self,
@@ -831,11 +925,44 @@ class FlashForge:
         learn: bool = True,
         on_event: Optional[Any] = None,
         precomputed_route: Optional[RouteDecision] = None,
+        seed: Optional[int] = None,
     ) -> ForgeResult:
-        t0 = time.perf_counter()
-        self.client.reset_stats()
+        import contextlib
+
         await self.client.probe()
         policy = await self.resolve_hardware_policy()
+        scope_cm = (
+            self.client.usage_scope()
+            if callable(getattr(self.client, "usage_scope", None))
+            else contextlib.nullcontext()
+        )
+        with scope_cm:
+            if not callable(getattr(self.client, "usage_scope", None)):
+                self.client.reset_stats()
+            return await self._solve_scoped(
+                prompt,
+                policy=policy,
+                force_mode=force_mode,
+                external_test_code=external_test_code,
+                learn=learn,
+                on_event=on_event,
+                precomputed_route=precomputed_route,
+                seed=seed,
+            )
+
+    async def _solve_scoped(
+        self,
+        prompt: str,
+        *,
+        policy: ParallelismPolicy,
+        force_mode: Optional[TaskMode] = None,
+        external_test_code: Optional[str] = None,
+        learn: bool = True,
+        on_event: Optional[Any] = None,
+        precomputed_route: Optional[RouteDecision] = None,
+        seed: Optional[int] = None,
+    ) -> ForgeResult:
+        t0 = time.perf_counter()
 
         def _emit(ev: dict[str, Any]) -> None:
             if on_event is None:
@@ -866,6 +993,7 @@ class FlashForge:
                 gate_min_confidence=self.config.gate_min_confidence,
                 gate_min_margin=self.config.gate_min_margin,
                 strict_gates=self.config.strict_gates,
+                require_secondary_confirm=self.config.require_secondary_confirm,
             )
 
         mode: TaskMode = decision.mode
@@ -902,20 +1030,35 @@ class FlashForge:
                     tag="fast_pass",
                     max_tokens=2048,
                     temperature=0.3,
+                    seed=seed,
                     enable_thinking=False,
                     loop_guard=True,
                 )
             )
             wall_s = time.perf_counter() - t0
-            _emit({"engine": "fast", "event": "done", "elapsed_s": wall_s, "summary": "fast pass complete", "verified": False})
+            stats, cancelled, complete, partial = self._usage_fields()
+            _emit(
+                {
+                    "engine": "fast",
+                    "event": "done",
+                    "elapsed_s": wall_s,
+                    "summary": "fast pass complete",
+                    "verified": False,
+                    "cancelled_calls": cancelled,
+                    "usage_complete": complete,
+                }
+            )
             return ForgeResult(
                 mode="fast",
                 answer=res.content,
                 wall_s=wall_s,
-                token_stats=self.client.stats_dict(),
+                token_stats=stats,
                 verified=False,
                 route_decision=decision,
                 hardware_policy=policy,
+                cancelled_calls=cancelled,
+                usage_complete=complete,
+                partial_completion_tokens=partial,
             )
 
         if mode == "direct":
@@ -925,6 +1068,7 @@ class FlashForge:
                 policy=policy,
                 t0=t0,
                 emit=_emit,
+                seed=seed,
             )
 
         try:
@@ -938,6 +1082,7 @@ class FlashForge:
                 learn=learn,
                 on_event=on_event,
                 emit=_emit,
+                seed=seed,
             )
         except Exception as exc:
             if force_mode is None and self.config.fallback_to_direct_on_error:
@@ -949,6 +1094,7 @@ class FlashForge:
                     policy=policy,
                     t0=t0,
                     emit=_emit,
+                    seed=seed,
                 )
             raise
 
@@ -962,6 +1108,7 @@ class FlashForge:
                 policy=policy,
                 t0=t0,
                 emit=_emit,
+                seed=seed,
             )
         return out
 
@@ -975,8 +1122,30 @@ class FlashForge:
         timeout_s: float = 60.0,
     ) -> dict[str, Any]:
         """Parallel role-seeded patching in isolated ephemeral git worktrees with hard reset."""
+        import contextlib
+
+        scope_cm = (
+            self.client.usage_scope()
+            if callable(getattr(self.client, "usage_scope", None))
+            else contextlib.nullcontext()
+        )
+        with scope_cm:
+            if not callable(getattr(self.client, "usage_scope", None)):
+                self.client.reset_stats()
+            return await self._solve_repo_file_scoped(
+                repo_dir, target_rel_path, task_prompt, verify_cmd, timeout_s=timeout_s
+            )
+
+    async def _solve_repo_file_scoped(
+        self,
+        repo_dir: str | Path,
+        target_rel_path: str,
+        task_prompt: str,
+        verify_cmd: str,
+        *,
+        timeout_s: float = 60.0,
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
-        self.client.reset_stats()
         await self.client.probe()
 
         repo = Path(repo_dir).resolve()

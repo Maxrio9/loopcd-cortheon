@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -166,9 +167,10 @@ def test_agent_toolbelt_containment_and_syntax_guard(tmp_path: Path):
     probe = tb.python_probe("import mod\nassert mod.sq(3) == 10\nprint('OK')")
     assert probe.ok and "OK" in probe.output
     # Planted control: broken C/NEON syntax refused by clang -fsyntax-only before saving!
-    assert tb.write_file("good.c", "int add(int a, int b) { return a + b; }\n").ok
-    assert not tb.write_file("bad.c", "int bad(void) { int x = ; return x; }\n").ok
-    assert not (tmp_path / "bad.c").exists()
+    if any(shutil.which(c) for c in ("clang", "gcc", "cc")):
+        assert tb.write_file("good.c", "int add(int a, int b) { return a + b; }\n").ok
+        assert not tb.write_file("bad.c", "int bad(void) { int x = ; return x; }\n").ok
+        assert not (tmp_path / "bad.c").exists()
     # Read-only mode blocks writes!
     ro = AgentToolbelt(tmp_path, read_only=True)
     assert not ro.write_file("x.py", "x = 1\n").ok

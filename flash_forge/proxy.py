@@ -27,7 +27,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .client import _is_loopback_url
+from .client import _is_loopback_url, strip_loopcd_fields
 from .cockpit import CockpitBus, create_cockpit_router
 from .code_forge import CodeForgeTrace
 from .engine import FlashForge, ForgeConfig
@@ -162,6 +162,30 @@ def _format_reply_and_meta(result: Any) -> tuple[str, dict[str, Any]]:
     rescued_stray = int((getattr(result, "token_stats", None) or {}).get("rescued_stray_calls", 0) or 0)
     if rescued_stray > 0:
         meta["stray_calls_rescued"] = rescued_stray
+    cancelled_calls = int(
+        getattr(
+            result,
+            "cancelled_calls",
+            (result.token_stats or {}).get("cancelled_calls", 0),
+        )
+        or 0
+    )
+    usage_complete = bool(getattr(result, "usage_complete", cancelled_calls == 0))
+    meta["cancelled_calls"] = cancelled_calls
+    meta["usage_complete"] = usage_complete
+    partial_tok = int(
+        getattr(
+            result,
+            "partial_completion_tokens",
+            (result.token_stats or {}).get("partial_completion_tokens", 0),
+        )
+        or 0
+    )
+    if partial_tok > 0:
+        meta["partial_completion_tokens"] = partial_tok
+    spec_hits = int(getattr(result, "spec_hits", 0) or 0)
+    if spec_hits > 0:
+        meta["spec_hits"] = spec_hits
     return reply_text, meta
 
 
@@ -195,7 +219,7 @@ def format_proxy_startup_banner(
     upstream_line = f"{upstream_url} (model={upstream_model})" if upstream_model else upstream_url
     lines = [
         bar,
-        "  Cortheon Universal Proxy v2.8.0",
+        "  Cortheon Universal Proxy v2.11.0",
         f"  Upstream    : {upstream_line}",
     ]
     if referee_url:
@@ -240,14 +264,19 @@ def create_app(
     hardware_profile: HardwareProfile = "auto",
     auto_probe_hardware: bool = False,
     strict_gates: bool = True,
-    gate_min_confidence: float = 0.80,
+    gate_min_confidence: float = 0.60,
     gate_min_margin: float = 0.35,
     code_hc2: bool = True,
     reason_deep_escalate_budget: Optional[int] = 26000,
+    loopcd_enabled: bool = False,
+    basalt_answer_room: Optional[str] = None,
+    require_secondary_confirm: bool = False,
+    stream: bool = False,
+    adaptive_compute: bool = False,
 ) -> FastAPI:
     forge_default: Optional[FlashForge] = None
     forge_deep: Optional[FlashForge] = None
-    cockpit_bus = CockpitBus(version="2.8.0")
+    cockpit_bus = CockpitBus(version="2.11.0")
 
     def _record_solve_to_cockpit(run_id: str, result: Any) -> None:
         try:
@@ -262,6 +291,8 @@ def create_app(
                     "wall_s": round(float(result.wall_s), 2),
                     "verified": bool(result.verified),
                     "calls": int(result.token_stats.get("calls", 0)),
+                    "cancelled_calls": int(getattr(result, "cancelled_calls", result.token_stats.get("cancelled_calls", 0))),
+                    "usage_complete": bool(getattr(result, "usage_complete", True)),
                     "tokens": tok,
                     "aborted_slots": aborted,
                     "summary": str(result.answer or "")[:120],
@@ -289,6 +320,11 @@ def create_app(
                     strict_gates=strict_gates,
                     gate_min_confidence=gate_min_confidence,
                     gate_min_margin=gate_min_margin,
+                    loopcd_enabled=loopcd_enabled,
+                    basalt_answer_room=basalt_answer_room,
+                    require_secondary_confirm=require_secondary_confirm,
+                    stream=stream,
+                    adaptive_compute=adaptive_compute,
                 )
             )
         if forge_deep is None:
@@ -308,6 +344,11 @@ def create_app(
                     strict_gates=strict_gates,
                     gate_min_confidence=gate_min_confidence,
                     gate_min_margin=gate_min_margin,
+                    loopcd_enabled=loopcd_enabled,
+                    basalt_answer_room=basalt_answer_room,
+                    require_secondary_confirm=require_secondary_confirm,
+                    stream=stream,
+                    adaptive_compute=adaptive_compute,
                 )
             )
         return forge_default, forge_deep
@@ -351,7 +392,7 @@ def create_app(
             forge_default = None
             forge_deep = None
 
-    app = FastAPI(title="Cortheon Universal Proxy", version="2.8.0", lifespan=lifespan)
+    app = FastAPI(title="Cortheon Universal Proxy", version="2.11.0", lifespan=lifespan)
     app.state.cockpit_bus = cockpit_bus
     app.include_router(create_cockpit_router(cockpit_bus, flywheel_path=flywheel_path))
 
@@ -362,7 +403,7 @@ def create_app(
         hp = getattr(default_engine, "_hardware_policy", None)
         return {
             "status": "ok",
-            "version": "2.8.0",
+            "version": "2.11.0",
             "upstream": upstream_url,
             "upstream_model": caps.model_id,
             "referee_url": referee_url,
@@ -476,6 +517,8 @@ def create_app(
         req_model = str(fwd.get("model", ""))
         if _is_virtual_model(req_model) and caps.model_id:
             fwd["model"] = caps.model_id
+        if not default_engine.client.loopcd_enabled:
+            strip_loopcd_fields(fwd)
         return await _forward_upstream(
             "/chat/completions",
             fwd,
@@ -497,6 +540,8 @@ def create_app(
         req_model = str(fwd.get("model", ""))
         if _is_virtual_model(req_model) and caps.model_id:
             fwd["model"] = caps.model_id
+        if not default_engine.client.loopcd_enabled:
+            strip_loopcd_fields(fwd)
         return await _forward_upstream(
             path,
             fwd,
@@ -549,6 +594,8 @@ def create_app(
 
         cid = f"chatcmpl-ff-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
+        raw_seed = body.get("seed")
+        req_seed = int(raw_seed) if isinstance(raw_seed, (int, float)) and not isinstance(raw_seed, bool) else None
 
         if not stream:
             result = await engine.solve(
@@ -556,6 +603,7 @@ def create_app(
                 force_mode=force_mode,
                 precomputed_route=precomputed_route,  # type: ignore[arg-type]
                 on_event=cockpit_bus.publish,
+                seed=req_seed,
             )
             _record_solve_to_cockpit(cid, result)
             reply_text, meta = _format_reply_and_meta(result)
@@ -564,7 +612,13 @@ def create_app(
                 "completion_tokens": result.token_stats.get("completion_tokens", 0),
                 "total_tokens": result.token_stats.get("prompt_tokens", 0)
                 + result.token_stats.get("completion_tokens", 0),
+                "prompt_tokens_details": {"cached_tokens": result.token_stats.get("cached_tokens", 0)},
+                "completion_tokens_details": {"reasoning_tokens": result.token_stats.get("reasoning_tokens", 0)},
             }
+            hdrs = _passthrough_headers(
+                str(result.mode),
+                str(getattr(result.route_decision, "gate_reason", "") or ""),
+            )
             return JSONResponse(
                 {
                     "id": cid,
@@ -580,8 +634,14 @@ def create_app(
                     ],
                     "usage": usage,
                     "x_flash_forge": meta,
-                }
+                },
+                headers=hdrs,
             )
+
+        sse_hdrs = _passthrough_headers(
+            str(force_mode or (precomputed_route.mode if precomputed_route is not None else "auto")),
+            str(getattr(precomputed_route, "gate_reason", "") or ("forced_mode" if force_mode else "")),
+        )
 
         async def _sse() -> AsyncIterator[str]:
             live_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
@@ -599,6 +659,7 @@ def create_app(
                     force_mode=force_mode,  # type: ignore[arg-type]
                     precomputed_route=precomputed_route,
                     on_event=_on_ev,
+                    seed=req_seed,
                 )
             )
             try:
@@ -628,6 +689,8 @@ def create_app(
                 "completion_tokens": result.token_stats.get("completion_tokens", 0),
                 "total_tokens": result.token_stats.get("prompt_tokens", 0)
                 + result.token_stats.get("completion_tokens", 0),
+                "prompt_tokens_details": {"cached_tokens": result.token_stats.get("cached_tokens", 0)},
+                "completion_tokens_details": {"reasoning_tokens": result.token_stats.get("reasoning_tokens", 0)},
             }
             chunk1 = {
                 "id": cid,
@@ -649,7 +712,7 @@ def create_app(
             yield f"data: {json.dumps(chunk2)}\n\n"
             yield "data: [DONE]\n\n"
 
-        return StreamingResponse(_sse(), media_type="text/event-stream")
+        return StreamingResponse(_sse(), media_type="text/event-stream", headers=sse_hdrs)
 
     # ------------------------------------------------------------------
     # Anthropic Messages API (/v1/messages) — Drop-in for Claude Code & SDKs!
@@ -777,6 +840,7 @@ def create_app(
                 "type": "message_delta",
                 "delta": {"stop_reason": "end_turn", "stop_sequence": None},
                 "usage": {"output_tokens": out_tok},
+                "x_flash_forge": meta,
             }) + "\n\n"
             yield "event: message_stop\ndata: " + json.dumps({"type": "message_stop"}) + "\n\n"
 

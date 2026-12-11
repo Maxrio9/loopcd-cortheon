@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import ipaddress
 import json
 from pathlib import Path
 import time
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import urlparse
 
-from .client import CallSpec, TensorFoldClient
+from .client import CallSpec, TensorFoldClient, direct_sampling_for_model
 
 HardwareProfile = Literal["auto", "single_gpu", "multi_gpu", "api"]
 ResolvedProfile = Literal["single_gpu", "multi_gpu", "api"]
@@ -120,12 +120,16 @@ class ParallelismPolicy:
     reason_streams: int
     think_streams: int
     code_streams: int
+    god_perf_streams: int
     code_with_oracle_escalate: bool
     code_without_oracle_escalate: bool
     direct_code_thinking_budget: int
     direct_code_max_tokens: int
     allow_direct_consensus: bool
     summary: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 def _is_local_or_private_host(host: str) -> bool:
@@ -144,6 +148,7 @@ def infer_hardware_profile(
     requested: HardwareProfile = "auto",
     *,
     is_tensorfold: bool = True,
+    is_local_engine: bool = False,
     max_parallel_hint: Optional[int] = None,
 ) -> ResolvedProfile:
     """Resolve deployment topology (`single_gpu`, `multi_gpu`, or `api`) from CLI/config & endpoint URL."""
@@ -157,6 +162,9 @@ def infer_hardware_profile(
         return "single_gpu"
     if is_tensorfold and _is_local_or_private_host(host):
         return "single_gpu"
+    if is_local_engine and _is_local_or_private_host(host):
+        # Basalt / llama-server on a LAN host: single box serves all concurrent streams.
+        return "single_gpu"
     return "api"
 
 
@@ -167,6 +175,8 @@ def build_parallelism_policy(
     deep: bool = False,
     scaling: Optional[ScalingCurve] = None,
     code_speedup_threshold: float = 1.50,
+    code_speedup_c4_threshold: float = 1.65,
+    code_abs_c4_tok_s_threshold: float = 400.0,
 ) -> ParallelismPolicy:
     """Compute stream budgets and escalation rules matched to hardware concurrency scaling."""
     streams = max(1, int(num_streams))
@@ -176,10 +186,17 @@ def build_parallelism_policy(
         reason_streams = min(streams, 4)
         think_streams = min(streams, 4) if (curve.speedup_c4 >= 2.20 or deep) else min(streams, 3)
         code_streams = min(streams, 3 if curve.speedup_c4 >= 2.40 else 2) if deep else min(streams, 2)
-        code_without_oracle_escalate = bool(deep or curve.speedup_c2 >= code_speedup_threshold)
+        god_perf_streams = min(streams, 4) if (curve.speedup_c4 >= 2.00 or deep) else min(streams, 2)
+        code_without_oracle_escalate = bool(
+            deep
+            or curve.speedup_c2 >= code_speedup_threshold
+            or curve.speedup_c4 >= code_speedup_c4_threshold
+            or (code_abs_c4_tok_s_threshold > 0 and curve.c4_tok_s >= code_abs_c4_tok_s_threshold)
+        )
         summary = (
-            f"single_gpu ({curve.source}): c2={curve.speedup_c2:.2f}x, c4={curve.speedup_c4:.2f}x; "
-            f"streams(R={reason_streams}, T={think_streams}, C={code_streams}); "
+            f"single_gpu ({curve.source}): c2={curve.speedup_c2:.2f}x, c4={curve.speedup_c4:.2f}x, "
+            f"c4_tok_s={curve.c4_tok_s:.1f}; "
+            f"streams(R={reason_streams}, T={think_streams}, C={code_streams}, Perf={god_perf_streams}); "
             f"unoracled_code={'escalate' if code_without_oracle_escalate else 'direct_code'}"
         )
         return ParallelismPolicy(
@@ -188,6 +205,7 @@ def build_parallelism_policy(
             reason_streams=reason_streams,
             think_streams=think_streams,
             code_streams=code_streams,
+            god_perf_streams=god_perf_streams,
             code_with_oracle_escalate=True,
             code_without_oracle_escalate=code_without_oracle_escalate,
             direct_code_thinking_budget=22000,
@@ -201,9 +219,11 @@ def build_parallelism_policy(
     reason_streams = min(streams, 4)
     think_streams = min(streams, 4)
     code_streams = min(streams, 4)
+    god_perf_streams = min(streams, 4)
     summary = (
-        f"{profile} ({curve.source}): c2={curve.speedup_c2:.2f}x, c4={curve.speedup_c4:.2f}x; "
-        f"streams(R={reason_streams}, T={think_streams}, C={code_streams}); "
+        f"{profile} ({curve.source}): c2={curve.speedup_c2:.2f}x, c4={curve.speedup_c4:.2f}x, "
+        f"c4_tok_s={curve.c4_tok_s:.1f}; "
+        f"streams(R={reason_streams}, T={think_streams}, C={code_streams}, Perf={god_perf_streams}); "
         f"unoracled_code=escalate"
     )
     return ParallelismPolicy(
@@ -212,6 +232,7 @@ def build_parallelism_policy(
         reason_streams=reason_streams,
         think_streams=think_streams,
         code_streams=code_streams,
+        god_perf_streams=god_perf_streams,
         code_with_oracle_escalate=True,
         code_without_oracle_escalate=True,
         direct_code_thinking_budget=22000,
@@ -234,6 +255,11 @@ async def probe_live_scaling(
     try:
         await client.probe()
         toks = max(64, int(tokens_per_stream))
+        probe_model_id = str(getattr(getattr(client, "_caps", None), "model_id", "") or getattr(client, "requested_model", None) or "")
+        probe_temp, probe_top_p, probe_top_k = direct_sampling_for_model(probe_model_id)
+        # On Basalt, explicit reasoning_budget_tokens=0 opts out of answer_room reserve clamping
+        # without disabling thinking, keeping the probe exact at `max_tokens=toks`.
+        probe_budget = 0 if getattr(client, "_is_basalt", False) else toks
         agg_by_c: dict[int, float] = {}
         for conc in (1, 2, 4):
             specs = [
@@ -241,13 +267,13 @@ async def probe_live_scaling(
                     messages=[{"role": "user", "content": f"{base_prompt} [hw_probe_c{conc}_{idx}]"}],
                     tag=f"hw_probe_c{conc}_{idx}",
                     max_tokens=toks,
-                    temperature=1.0,
-                    top_p=1.0,
-                    top_k=0,
+                    temperature=probe_temp,
+                    top_p=probe_top_p,
+                    top_k=probe_top_k,
                     min_p=0.0,
                     seed=700 + conc * 10 + idx,
                     enable_thinking=True,
-                    thinking_budget=toks,
+                    thinking_budget=probe_budget,
                     reasoning_effort="high",
                     loop_guard=False,
                 )

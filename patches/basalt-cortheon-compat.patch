@@ -1,0 +1,30 @@
+diff --git a/serve/api/openai.py b/serve/api/openai.py
+index 1111111..2222222 100644
+--- a/serve/api/openai.py
++++ b/serve/api/openai.py
+@@ -148,9 +148,10 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
+             whole = calls and streamed.keys() <= finished
+             finish = "tool_calls" if whole and x["finish"] == "stop" else finish_reason(x["finish"])
+             usage = {"prompt_tokens": len(ids), "completion_tokens": x["completion_tokens"],
+                      "total_tokens": len(ids) + x["completion_tokens"],
+                      # prompt tokens served from the conversation cache
+-                     "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))}}
++                     "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))},
++                     "completion_tokens_details": {"reasoning_tokens": int(x.get("reasoning_tokens") or 0)}}
+             last = chunk({}, finish)
+             last["usage"] = None if include_usage else usage
+             if x.get("timings"):
+diff --git a/serve/handler.py b/serve/handler.py
+index 1111111..2222222 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -868,6 +868,8 @@ def _props_handler():
+             if version:
+                 props["build_info"] = "basalt " + str(version)
+             # "video" only where a video can be read: image input on, a model that reads video, FFmpeg found
+             props["basalt"] = {"version": str(version) if version else None,
+-                               "capabilities": list(CAPABILITIES) + (["video"] if svc.video_on() else [])}
++                               "capabilities": list(CAPABILITIES) + (["video"] if svc.video_on() else []),
++                               "answer_room": svc.answer_room,
++                               "fit_max_tokens": bool(svc.fit_max_tokens)}
+             self._json(200, props)
