@@ -1,8 +1,26 @@
 """Cortheon — Unified Consensus & Verification Runtime for Frozen Local Models."""
 
-__version__ = "2.8.0"
+__version__ = "2.11.0"
 
-from flash_forge.client import CompletionResult, ModelCapabilities, TensorFoldClient
+from flash_forge.auto_forge import AutoForgeConfig, AutoForgeResult, run_auto_forge
+from flash_forge.climb import (
+    CandidateEval,
+    ClimbConfig,
+    ClimbLedger,
+    ClimbReceipt,
+    ClimbStep,
+    ClimbStrategy,
+    ClimbTask,
+    ParetoVerdict,
+    TaskOutcome,
+    compare_pareto,
+    format_climb_summary,
+    load_climb_suite,
+    run_climb,
+    split_train_holdout,
+)
+
+from flash_forge.client import CompletionResult, ModelCapabilities, TensorFoldClient, UsageScope
 from flash_forge.code_forge import CodeCandidate, CodeForgeTrace, check_python_hygiene, detect_target_language
 from flash_forge.dev_agent import DevForgeResult, RepoForgeResult, run_dev_forge, run_repo_forge
 from flash_forge.engine import FlashForge as Cortheon
@@ -28,7 +46,31 @@ from flash_forge.evolve import (
     merge_npz_adapters,
     run_evolution_loop,
 )
+from flash_forge.god_mode import (
+    ChronicleForgeResult,
+    ChronicleProperty,
+    InvariantFinding,
+    InvariantForgeResult,
+    PerfCandidate,
+    PerfForgeResult,
+    PruneForgeResult,
+    detect_perf_language,
+    run_chronicle_forge,
+    run_invariant_forge,
+    run_perf_forge,
+    run_prune_forge,
+    verify_invariant_z3_sandbox,
+)
 from flash_forge.guard import GuardReport, ProvenBug, format_guard_sarif, install_git_hook, run_guard
+from flash_forge.hardware import (
+    HardwareProfile,
+    ParallelismPolicy,
+    ScalingCurve,
+    build_parallelism_policy,
+    infer_hardware_profile,
+    probe_live_scaling,
+)
+from flash_forge.stray_rescue import StrayRescueResult, rescue_stray_tool_calls
 from flash_forge.integrations import install_commands, install_mcp
 from flash_forge.lean_verify import (
     LeanCandidate,
@@ -93,6 +135,7 @@ __all__ = [
     "CortheonConfig",
     "CortheonResult",
     "TensorFoldClient",
+    "UsageScope",
     "ModelCapabilities",
     "CompletionResult",
     "CockpitBus",
@@ -159,4 +202,42 @@ __all__ = [
     "pareto_gate_bullet",
     "reflect_trace_delta",
     "run_active_repl_probe",
+    "PerfCandidate",
+    "PerfForgeResult",
+    "PruneForgeResult",
+    "ChronicleProperty",
+    "ChronicleForgeResult",
+    "InvariantFinding",
+    "InvariantForgeResult",
+    "run_perf_forge",
+    "run_prune_forge",
+    "run_chronicle_forge",
+    "run_invariant_forge",
+    "verify_invariant_z3_sandbox",
+    "detect_perf_language",
+    "AutoForgeConfig",
+    "AutoForgeResult",
+    "run_auto_forge",
+    "HardwareProfile",
+    "ParallelismPolicy",
+    "ScalingCurve",
+    "build_parallelism_policy",
+    "infer_hardware_profile",
+    "probe_live_scaling",
+    "StrayRescueResult",
+    "rescue_stray_tool_calls",
+    "CandidateEval",
+    "ClimbConfig",
+    "ClimbLedger",
+    "ClimbReceipt",
+    "ClimbStep",
+    "ClimbStrategy",
+    "ClimbTask",
+    "ParetoVerdict",
+    "TaskOutcome",
+    "compare_pareto",
+    "format_climb_summary",
+    "load_climb_suite",
+    "run_climb",
+    "split_train_holdout",
 ]

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cortheon"
-version = "2.8.0"
-description = "LoopCD-Logits + Patch 0050 + Gated Cortheon on Cortheon v2.8.0: SkillForge, ReasonForge v5, CodeForge v9 polyglot TIR, RepoForge v2, sandboxed Lean 4 proof verifier, Evolve v2, Live Web Cockpit, SpecVerify, polyglot HPC diff guard, and MCP server."
+version = "2.11.0"
+description = "LoopCD-Logits + Patch 0050 + Gated Cortheon + Basalt NVFP4 atop Cortheon v2.11.0 (ashhart/Cortheon, MIT): Polyglot God-Mode Suite, cortheon auto/climb, SkillForge, ReasonForge v5, CodeForge v9, RepoForge v2, Lean 4 verifier, Evolve v2, Live Cockpit, polyglot diff guard, and MCP server."
 readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "Cortheon and LoopCD-Cortheon contributors"}]

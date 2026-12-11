@@ -1,5 +1,8 @@
 """Unified Consensus Verified Code & Adversarial Debugging Engine (v7).
 
+Includes bounded synthetic repair-retry and TypeError quarantine guards on top of
+ashhart/Cortheon v2.11.0 (MIT) and the Qwen4 Basalt NVFP4 compatibility integration.
+
 Built around one universal loop (mirroring ReasonForge):
   Stage 1 (B=4 parallel wave — Sample-First Streaming or Spec-Oracle):
     - Sample-First Mode (`stdin_mode` with >=2 verbatim samples, non-deep, streaming client) OR
@@ -40,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .client import CallSpec, TensorFoldClient
+from .client import CallSpec, TensorFoldClient, direct_sampling_for_model
 from .memory import EpisodicMemory
 from .sandbox import check_syntax, extract_python_code, run_python
 from .skill_loader import SkillPack
@@ -125,6 +128,8 @@ class CodeForgeTrace:
     repair_trajectories: list[dict[str, Any]] = field(default_factory=list)
     used_bullet_ids: list[str] = field(default_factory=list)
     card_free: bool = False
+    repair_early_stopped: bool = False
+    repair_early_stop_reason: str = ""
 
 
 def _emit_event(
@@ -2354,6 +2359,47 @@ async def _solve_compiled_code(
     return trace
 
 
+_TYPE_SIGNATURE_ERR_RE = re.compile(
+    r"\b(?:TypeError|AttributeError)\b.*?"
+    r"(?:not callable|not supported between|takes \d+ positional|unexpected keyword|"
+    r"missing \d+ required|can only concatenate|object is not (?:callable|subscriptable|iterable)|"
+    r"has no attribute|unsupported operand|cannot unpack|must be str|must be real number)",
+    re.IGNORECASE | re.DOTALL,
+)
+_ERR_CLASS_MSG_RE = re.compile(r"\b([A-Za-z_]*Error|[A-Za-z_]*Exception)\s*:\s*(.+)")
+_HEX_ADDR_RE = re.compile(r"0x[0-9a-fA-F]+")
+_LINE_NO_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
+
+
+def _is_type_signature_mismatch(err: str) -> bool:
+    """Detect type/signature/arity/callability runtime failures common in mismatched synthetic tests."""
+    return bool(err and (_TYPE_SIGNATURE_ERR_RE.search(err) or "TypeError:" in err))
+
+
+def _extract_error_signature(cand: CodeCandidate) -> frozenset[str]:
+    """Normalize a candidate's runtime/test failures into compact signatures for duplicate-error detection."""
+    sigs: set[str] = set()
+    for raw in list(cand.failure_details.values()):
+        txt = str(raw or "").strip()
+        if not txt:
+            continue
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        chosen = ""
+        for ln in reversed(lines):
+            m = _ERR_CLASS_MSG_RE.search(ln)
+            if m:
+                chosen = f"{m.group(1)}: {m.group(2)}"
+                break
+        if not chosen:
+            chosen = lines[-1]
+        norm = _HEX_ADDR_RE.sub("<ADDR>", chosen)
+        norm = _LINE_NO_RE.sub("line <N>", norm)
+        norm = " ".join(norm.split())[:80]
+        if norm:
+            sigs.add(norm)
+    return frozenset(sigs)
+
+
 async def solve_code(
     client: TensorFoldClient,
     skills: SkillPack,
@@ -2383,6 +2429,8 @@ async def solve_code(
     allow_sample_first: bool = True,
     enable_redteam: bool = True,
     enable_wave3: bool = True,
+    max_synthetic_repair_rounds: int = 1,
+    seed: Optional[int] = None,
 ) -> CodeForgeTrace:
     """Solve a hard coding, algorithmic, or debugging task via Unified Consensus Verification."""
     resolved_lang = detect_target_language(problem, explicit=target_language)
@@ -2402,6 +2450,11 @@ async def solve_code(
         )
 
     t0 = time.perf_counter()
+    _base_seed = int(seed) if seed is not None else None
+    native_model_id = str(
+        getattr(getattr(client, "_caps", None), "model_id", "") or getattr(client, "requested_model", None) or ""
+    )
+    native_temp, native_top_p, native_top_k = direct_sampling_for_model(native_model_id)
     trace = CodeForgeTrace(target_language="python", card_free=bool(card_free))
 
     lessons_block = memory.format_prompt_block(problem, domain="code", limit=3)
@@ -2431,13 +2484,15 @@ async def solve_code(
     if sf_block:
         shared_sys += "\n\n" + sf_block
 
+    prob_clean = problem.strip()
+    is_basalt_cache = bool(getattr(client, "_is_basalt", False))
+
     think_code = impl_think_budget if impl_think_budget is not None else (1350 if deep else 750)
     use_custom_room = (impl_think_budget is not None) or (impl_answer_room != 2900)
     oracle_tb = oracle_think_budget if oracle_think_budget is not None else 550
     oracle_cap = (oracle_think_budget + 2500) if oracle_think_budget is not None else 2300
     rt_tb = oracle_think_budget if oracle_think_budget is not None else 450
     rt_cap = (oracle_think_budget + 2000) if oracle_think_budget is not None else 1500
-    prob_clean = problem.strip()
     starter_imports = _extract_starter_imports(prob_clean)
     starter_symbols = _extract_starter_symbols(starter_imports) if starter_imports else set()
     stdin_mode = (not external_test_code) and _is_stdin_problem(prob_clean)
@@ -2495,38 +2550,56 @@ async def solve_code(
 
     w1_specs = [
         CallSpec(
-            messages=[
-                {"role": "system", "content": shared_sys},
-                {"role": "user", "content": f"PROBLEM:\n{prob_clean}{stdin_impl_note}\n\nROLE ({name}):\n{card_text}"},
-            ],
+            messages=(
+                [
+                    {"role": "system", "content": shared_sys},
+                    {"role": "user", "content": f"PROBLEM:\n{prob_clean}{stdin_impl_note}"},
+                    {"role": "assistant", "content": "Understood."},
+                    {"role": "user", "content": f"ROLE ({name}):\n{card_text}"},
+                ]
+                if is_basalt_cache
+                else [
+                    {"role": "system", "content": shared_sys},
+                    {"role": "user", "content": f"PROBLEM:\n{prob_clean}{stdin_impl_note}\n\nROLE ({name}):\n{card_text}"},
+                ]
+            ),
             tag=f"w1_{name}",
             max_tokens=tb + impl_answer_room,
-            temperature=1.0 if native_sampler else temp,
-            top_p=1.0 if native_sampler else 0.95,
-            top_k=0 if native_sampler else 20,
+            temperature=native_temp if native_sampler else temp,
+            top_p=native_top_p if native_sampler else 0.95,
+            top_k=native_top_k if native_sampler else 20,
             min_p=0 if native_sampler else None,
-            reasoning_effort="high" if native_sampler else None,
-            seed=seed,
+            reasoning_effort=("high" if tb < 16384 else None) if native_sampler else None,
+            seed=(_base_seed + rseed) if _base_seed is not None else rseed,
             enable_thinking=True,
             thinking_budget=tb,
             loop_guard=True,
         )
-        for name, card_text, temp, seed, tb in w1_roles
+        for name, card_text, temp, rseed, tb in w1_roles
     ]
     if not external_test_code and not pinned_sample_mode:
         w1_specs.append(
             CallSpec(
-                messages=[
-                    {"role": "system", "content": shared_sys},
-                    {"role": "user", "content": f"PROBLEM:\n{prob_clean}\n\n{skills.card('oracle')}{stdin_test_note}"},
-                ],
+                messages=(
+                    [
+                        {"role": "system", "content": shared_sys},
+                        {"role": "user", "content": f"PROBLEM:\n{prob_clean}"},
+                        {"role": "assistant", "content": "Understood."},
+                        {"role": "user", "content": f"{skills.card('oracle')}{stdin_test_note}"},
+                    ]
+                    if is_basalt_cache
+                    else [
+                        {"role": "system", "content": shared_sys},
+                        {"role": "user", "content": f"PROBLEM:\n{prob_clean}\n\n{skills.card('oracle')}{stdin_test_note}"},
+                    ]
+                ),
                 tag="w1_spec_oracle",
                 max_tokens=oracle_cap,
                 temperature=0.3 if oracle_think_budget is not None else 0.2,
                 top_p=0.95,
                 top_k=20,
                 reasoning_effort="high" if oracle_think_budget is not None else None,
-                seed=77,
+                seed=(_base_seed + 77) if _base_seed is not None else 77,
                 enable_thinking=True,
                 thinking_budget=oracle_tb,
                 loop_guard=True,
@@ -2546,6 +2619,26 @@ async def solve_code(
     all_oracle_matrix: dict[str, list[dict[str, Any]]] = {}
     dropped_oracle: set[str] = set()
     early_abort_triggered = False
+    synthetic_oracle_quarantined = False
+
+    if is_basalt_cache and can_stream and callable(getattr(client, "warm_prefix", None)):
+        first_tb = w1_roles[0][4] if w1_roles else think_code
+        warm_effort = (
+            "high"
+            if (native_sampler and first_tb < 16384)
+            else ("low" if first_tb <= 1200 else ("xhigh" if first_tb >= 16384 else "medium"))
+        )
+        warm_user_txt = (
+            f"PROBLEM:\n{prob_clean}{stdin_impl_note}"
+            if (external_test_code or pinned_sample_mode)
+            else f"PROBLEM:\n{prob_clean}"
+        )
+        await client.warm_prefix(
+            [{"role": "system", "content": shared_sys}, {"role": "user", "content": warm_user_txt}],
+            enable_thinking=True,
+            reasoning_effort=warm_effort,
+            thinking_budget=0,
+        )
 
     use_streaming_w1 = bool(
         can_stream
@@ -2802,6 +2895,7 @@ async def solve_code(
         )
 
         # Helper-Aware Strict B=2 Shield against poisoned generated oracle tests (0/N passes)
+        synthetic_oracle_quarantined = False
         valid_syn_w1 = [c for c in trace.wave1_candidates if c.syntax_error is None]
         if not external_test_code and not pinned_sample_mode and len(valid_syn_w1) >= 2 and oracle_fn_map:
             suspicious: list[tuple[str, str, str]] = []
@@ -2811,6 +2905,12 @@ async def solve_code(
                 passes = sum(
                     1 for c in valid_syn_w1 for r in all_oracle_matrix.get(c.name, []) if r["name"] == tname and r["ok"]
                 )
+                raw_errs = [
+                    r["err"]
+                    for c in valid_syn_w1
+                    for r in all_oracle_matrix.get(c.name, [])
+                    if r["name"] == tname and not r["ok"]
+                ]
                 fails = [
                     f"[{c.name}] {r['err'][:280]}"
                     for c in valid_syn_w1
@@ -2818,12 +2918,22 @@ async def solve_code(
                     if r["name"] == tname and not r["ok"]
                 ]
                 if passes == 0 and len(fails) >= 2:
-                    suspicious.append((tname, _build_test_context(oracle_code, tname, oracle_fn_map), "\n".join(fails[:2])))
+                    # Guard 1 (unoracled synthetic coding only): unanimous TypeError/signature mismatch
+                    # across independent Wave-1 candidates indicates an invalid synthetic call convention.
+                    if (not stdin_mode) and len(raw_errs) >= 2 and all(_is_type_signature_mismatch(e) for e in raw_errs):
+                        dropped_oracle.add(tname)
+                        trace.dropped_bad_oracle_tests.append(tname)
+                        trace.graveyard.append(
+                            f"[synthetic_quarantine] {tname}: unanimous TypeError/signature mismatch across {len(valid_syn_w1)} W1 candidates"
+                        )
+                    else:
+                        suspicious.append((tname, _build_test_context(oracle_code, tname, oracle_fn_map), "\n".join(fails[:2])))
             if suspicious:
+                arb_batch = suspicious[:4] if (not stdin_mode) else suspicious[:8]
                 verdicts = await _arbitrate_tests_strict(
                     client,
                     prob_clean,
-                    suspicious[:8],
+                    arb_batch,
                     skeptical_note=(
                         f"0/{len(valid_syn_w1)} independent implementations passed this generated test. "
                         "Verify carefully whether the test or its helper has a bug/typo."
@@ -2834,6 +2944,12 @@ async def solve_code(
                     if v == "INVALID" and len(oracle_fn_map) - len(dropped_oracle) > 1:
                         dropped_oracle.add(tname)
                         trace.dropped_bad_oracle_tests.append(tname)
+            if (not stdin_mode) and len(dropped_oracle) >= len(oracle_fn_map):
+                synthetic_oracle_quarantined = True
+                trace.repair_early_stopped = True
+                trace.repair_early_stop_reason = "unanimous_synthetic_type_mismatch"
+        else:
+            synthetic_oracle_quarantined = False
 
         _apply_matrix_scores(trace.wave1_candidates, all_oracle_matrix, dropped_oracle, is_redteam=False)
         for cand in trace.wave1_candidates:
@@ -2906,6 +3022,18 @@ async def solve_code(
         not stdin_mode
         and not external_test_code
         and not deep
+        and not enable_redteam
+        and len(perfect_clean_w1) >= 2
+        and best_w1.tests_total >= 2
+        and not diff_divergences
+        and not missing_exc_checks
+    ):
+        # Guard 2 (code_hc2): >=2 independent Wave-1 candidates agree cleanly without redteam/deep audit.
+        unanimous_behavioral_fastpath = True
+    elif (
+        not stdin_mode
+        and not external_test_code
+        and not deep
         and len(perfect_clean_w1) >= 2
         and best_w1.tests_total >= 3
         and n_diff_cases >= 3
@@ -2942,6 +3070,7 @@ async def solve_code(
     skip_rt = bool(
         (external_test_code and best_w1.perfect)
         or unanimous_behavioral_fastpath
+        or synthetic_oracle_quarantined
         or (pinned_sample_mode and not deep)
         or (not enable_redteam)
     )
@@ -3086,6 +3215,7 @@ async def solve_code(
     # ------------------------------------------------------------------
     # STAGE 3: Conditional Graveyard Repair (Wave 2 B=3 + Pre-W3 Re-Audit + Wave 3 B=2)
     # ------------------------------------------------------------------
+    is_unoracled_synthetic = (not external_test_code) and (not stdin_mode)
     need_wave2 = (
         (not best_w1.perfect)
         or (best_w1.diff_counterexample_losses > 0)
@@ -3094,7 +3224,16 @@ async def solve_code(
         or (best_w1.syntax_error is not None)
         or (best_w1.fatal_error is not None)
     )
+    if is_unoracled_synthetic and (synthetic_oracle_quarantined or max_synthetic_repair_rounds <= 0):
+        if need_wave2 and not trace.repair_early_stopped:
+            trace.repair_early_stopped = True
+            trace.repair_early_stop_reason = (
+                "unanimous_synthetic_type_mismatch" if synthetic_oracle_quarantined else "max_synthetic_repair_rounds_0"
+            )
+        need_wave2 = False
     if need_wave2:
+        w1_err_sigs = _extract_error_signature(best_w1)
+        w1_has_type_mismatch = any(_is_type_signature_mismatch(v) for v in best_w1.failure_details.values())
         trace.wave2_triggered = True
         if best_w1.redteam_failures:
             trace.wave2_reason = f"Red-Teamer killed Wave-1 leader ({best_w1.name}) on {best_w1.redteam_failures}"
@@ -3171,17 +3310,17 @@ async def solve_code(
                     ],
                     tag=name,
                     max_tokens=tb + (impl_answer_room if use_custom_room else 3000),
-                    temperature=1.0 if native_sampler else temp,
-                    top_p=1.0 if native_sampler else 0.95,
-                    top_k=0 if native_sampler else 20,
+                    temperature=native_temp if native_sampler else temp,
+                    top_p=native_top_p if native_sampler else 0.95,
+                    top_k=native_top_k if native_sampler else 20,
                     min_p=0 if native_sampler else None,
-                    reasoning_effort="high" if native_sampler else None,
-                    seed=seed,
+                    reasoning_effort=("high" if tb < 16384 else None) if native_sampler else None,
+                    seed=(_base_seed + rseed) if _base_seed is not None else rseed,
                     enable_thinking=True,
                     thinking_budget=tb,
                     loop_guard=True,
                 )
-                for name, card_text, temp, seed, tb, include_ref in w2_roles
+                for name, card_text, temp, rseed, tb, include_ref in w2_roles
             ],
         )
         trace.wave2_candidates = _parse_candidates(
@@ -3230,13 +3369,37 @@ async def solve_code(
                 for note in w2_notes:
                     trace.graveyard.append(note)
 
+        # Guard 3 (unoracled synthetic coding only): bounded repair rounds, duplicate-error early-stop,
+        # and non-regressive selection against TypeError signature mutators.
+        skip_post_w2_repairs = False
+        if is_unoracled_synthetic:
+            for w2_c in trace.wave2_candidates:
+                w2_has_type = any(_is_type_signature_mismatch(v) for v in w2_c.failure_details.values())
+                if w2_has_type and not w1_has_type_mismatch:
+                    w2_c.diff_counterexample_losses += 1
+            best_w2 = sorted(trace.wave2_candidates, key=_rank_key, reverse=True)[0] if trace.wave2_candidates else None
+            if best_w2 is None or not best_w2.perfect:
+                w2_sigs = _extract_error_signature(best_w2) if best_w2 is not None else frozenset()
+                if best_w2 is not None and w1_err_sigs and (w2_sigs & w1_err_sigs):
+                    trace.repair_early_stopped = True
+                    trace.repair_early_stop_reason = "repeated_synthetic_error"
+                    skip_post_w2_repairs = True
+                elif best_w2 is None or best_w2.total_passed <= best_w1.total_passed:
+                    trace.repair_early_stopped = True
+                    trace.repair_early_stop_reason = "no_wave2_progress"
+                    skip_post_w2_repairs = True
+                elif max_synthetic_repair_rounds <= 1:
+                    trace.repair_early_stopped = True
+                    trace.repair_early_stop_reason = "max_synthetic_repair_rounds_reached"
+                    skip_post_w2_repairs = True
+
         # ------------------------------------------------------------------
         # PRE-WAVE-3 UNANIMOUS-FAILURE RE-AUDIT (Kills poisoned-oracle overfitting!)
         # If 0 out of >=4 independent W1+W2 implementations pass a generated test,
         # re-audit it with extreme skepticism BEFORE Wave 3 can overfit to a typo!
         # ------------------------------------------------------------------
         w12_valid = [c for c in (trace.wave1_candidates + trace.wave2_candidates) if c.syntax_error is None]
-        if not external_test_code and len(w12_valid) >= 4:
+        if (not skip_post_w2_repairs) and (not external_test_code) and len(w12_valid) >= 4:
             reaudit_items: list[tuple[str, str, str, bool]] = []
             for tname in list(oracle_fn_map):
                 if tname in dropped_oracle or tname in pinned_sample_names:
@@ -3292,7 +3455,7 @@ async def solve_code(
 
         # Conditional Wave-3 Surgical Repair (B=2, ONLY if best after W2 + re-audit is STILL not perfect!)
         best_after_w2 = sorted(trace.wave1_candidates + trace.wave2_candidates, key=_rank_key, reverse=True)[0]
-        if enable_wave3 and (not best_after_w2.perfect) and best_after_w2.total_checks > 0:
+        if (not skip_post_w2_repairs) and enable_wave3 and (not best_after_w2.perfect) and best_after_w2.total_checks > 0:
             w3_failing = (best_after_w2.failed_tests + best_after_w2.redteam_failures)[:6]
             w3_fail_lines = [f"- {fn}: {best_after_w2.failure_details.get(fn, 'failed')[:350]}" for fn in w3_failing]
             w3_test_block = _collect_failing_contexts(best_after_w2, limit=5)
@@ -3325,17 +3488,17 @@ async def solve_code(
                         ],
                         tag=name,
                         max_tokens=tb + (impl_answer_room if use_custom_room else 3500),
-                        temperature=1.0 if native_sampler else temp,
-                        top_p=1.0 if native_sampler else 0.95,
-                        top_k=0 if native_sampler else 20,
+                        temperature=native_temp if native_sampler else temp,
+                        top_p=native_top_p if native_sampler else 0.95,
+                        top_k=native_top_k if native_sampler else 20,
                         min_p=0 if native_sampler else None,
-                        reasoning_effort="high" if native_sampler else None,
-                        seed=seed,
+                        reasoning_effort=("high" if tb < 16384 else None) if native_sampler else None,
+                        seed=(_base_seed + rseed) if _base_seed is not None else rseed,
                         enable_thinking=True,
                         thinking_budget=tb,
                         loop_guard=True,
                     )
-                    for name, card_text, temp, seed, tb, include_ref in w3_roles
+                    for name, card_text, temp, rseed, tb, include_ref in w3_roles
                 ],
             )
             w3_cands = _parse_candidates(

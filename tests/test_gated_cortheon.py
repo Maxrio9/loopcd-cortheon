@@ -257,8 +257,18 @@ def test_router_confidence_margin_eligibility_and_error_gates():
             ],
         )
 
-    # 2. Low-confidence -> abstain to direct
+    # 2. Low-confidence -> abstain to direct (<0.60 default confidence gate)
     async def _low_conf(payload: dict[str, Any]) -> httpx.Response:
+        return _completion_response(
+            "reason",
+            logprob=math.log(0.52),
+            top_logprobs=[
+                {"token": "reason", "logprob": math.log(0.52)},
+                {"token": "direct", "logprob": math.log(0.48)},
+            ],
+        )
+
+    async def _low_margin(payload: dict[str, Any]) -> httpx.Response:
         return _completion_response(
             "reason",
             logprob=math.log(0.62),
@@ -301,9 +311,13 @@ def test_router_confidence_margin_eligibility_and_error_gates():
             dec = await route_task(client, "Find the probability that 3 dice sum to 10.")
             assert dec.mode == "direct" and not dec.escalated and dec.gate_reason == "low_conf_abstain"
 
-            # Adequate confidence override (0.55) but low margin -> low_margin_abstain
-            dec_margin = await route_task(client, "Find the probability that 3 dice sum to 10.", gate_min_confidence=0.55, gate_min_margin=0.35)
+            # Adequate confidence override (0.45) but low margin -> low_margin_abstain
+            dec_margin = await route_task(client, "Find the probability that 3 dice sum to 10.", gate_min_confidence=0.45, gate_min_margin=0.35)
             assert dec_margin.mode == "direct" and dec_margin.gate_reason == "low_margin_abstain"
+
+        async with _mock_tf_client(logprobs_supported=True, handler=_low_margin) as client:
+            dec_m2 = await route_task(client, "Find the probability that 3 dice sum to 10.")
+            assert dec_m2.mode == "direct" and dec_m2.gate_reason == "low_margin_abstain"
 
         async with _mock_tf_client(logprobs_supported=True, handler=_bad_think) as client:
             dec = await route_task(client, "Reflect briefly on rainy autumn afternoons in London.")
@@ -397,8 +411,12 @@ def test_hardware_policy_and_scaling_probes():
 
     pol_v4 = build_parallelism_policy("single_gpu", num_streams=4, deep=False, scaling=SINGLE_GPU_V4_CURVE)
     assert abs(SINGLE_GPU_V4_CURVE.speedup_c2 - (208.23 / 161.39)) < 1e-4
-    assert pol_v4.code_without_oracle_escalate is False  # 1.29x < 1.50 default threshold
+    assert pol_v4.code_without_oracle_escalate is True  # c4=1.76x >= 1.65 unlocks CodeForge on batch-friendly GPUs
     assert pol_v4.think_streams == 3
+
+    non_scaling = ScalingCurve(c1_tok_s=100.0, c2_tok_s=120.0, c4_tok_s=155.0, source="non_scaling")
+    pol_ns = build_parallelism_policy("single_gpu", num_streams=4, deep=False, scaling=non_scaling)
+    assert pol_ns.code_without_oracle_escalate is False  # c2=1.20x < 1.50 and c4=1.55x < 1.65
 
     strong_curve = ScalingCurve(c1_tok_s=100.0, c2_tok_s=160.0, c4_tok_s=250.0, source="strong")
     pol_strong = build_parallelism_policy("single_gpu", num_streams=4, deep=False, scaling=strong_curve)

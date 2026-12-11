@@ -111,6 +111,11 @@ _UNSAFE_NO_SANDBOX_ENV = "CORTHEON_UNSAFE_NO_SANDBOX"
 _MAX_FILE_SIZE_BYTES = 64 * 1024 * 1024  # 64 MiB
 
 
+def strict_sandbox_required() -> bool:
+    """True when CORTHEON_STRICT_SANDBOX asks to refuse rlimit-only execution."""
+    return os.environ.get("CORTHEON_STRICT_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+
+
 def sandbox_backend(*, unsafe_no_sandbox: bool = False) -> str:
     """Return the active OS-level sandbox backend for :func:`run_python`.
 
@@ -362,6 +367,16 @@ def run_python(
     """
     py = python_bin or PYTHON_BIN
     backend = sandbox_backend(unsafe_no_sandbox=unsafe_no_sandbox)
+    if backend == "subprocess-rlimit" and strict_sandbox_required():
+        # CORTHEON_STRICT_SANDBOX=1: fail closed on hosts without bwrap/Seatbelt.
+        return ExecResult(
+            ok=False,
+            returncode=-1,
+            stdout="",
+            stderr="strict sandbox required (CORTHEON_STRICT_SANDBOX=1) but no bwrap/Seatbelt backend is available",
+            elapsed_s=0.0,
+            timed_out=False,
+        )
     t0 = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="ff_exec_") as tmp:
         tmp_path = Path(tmp).resolve()

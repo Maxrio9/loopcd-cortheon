@@ -23,11 +23,14 @@ import inspect
 import io
 import json
 import os
+import re
 import select
+import shlex
 import sys
 import time
 import uuid
 from dataclasses import asdict, is_dataclass
+from pathlib import Path
 from typing import Any, Awaitable, BinaryIO, Callable, Optional
 
 from .client import CallSpec, TensorFoldClient
@@ -40,9 +43,70 @@ from .skill_loader import SkillPack
 
 DEFAULT_UPSTREAM_URL = "http://127.0.0.1:8080/v1"
 SERVER_NAME = "cortheon"
-SERVER_VERSION = "2.8.0"
+SERVER_VERSION = "2.11.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+_MCP_SAFE_VERIFY_RUNNERS = frozenset({
+    "pytest",
+    "python",
+    "python3",
+    "cargo",
+    "go",
+    "npm",
+    "npx",
+    "ctest",
+    "make",
+})
+_MCP_SHELL_META_RE = re.compile(r"[;|&$`><\n\r]")
+
+
+_MCP_FORBIDDEN_FLAGS = frozenset({
+    "-c", "--command", "--override-ini", "-o", "--confcutdir", "-f", "--file",
+    "--eval", "-e", "--exec", "-exec",
+})
+
+
+def _validate_mcp_verify_cmd(cmd: str) -> str:
+    """Reject arbitrary shell injection or local binary shadowing in MCP `verify_cmd`."""
+    s = cmd.strip()
+    if not s:
+        raise ValueError("verify_cmd must be a non-empty string")
+    if os.environ.get("CORTHEON_MCP_ALLOW_ARBITRARY_VERIFY_CMD") == "1":
+        return s
+    if _MCP_SHELL_META_RE.search(s):
+        raise ValueError(
+            "MCP verify_cmd forbids shell metacharacters (;|&$`><\\n); pass a single test command "
+            "(e.g. 'pytest -q', 'cargo test', 'go test ./...') or set CORTHEON_MCP_ALLOW_ARBITRARY_VERIFY_CMD=1."
+        )
+    try:
+        tokens = shlex.split(s)
+    except ValueError as exc:
+        raise ValueError(f"Malformed verify_cmd: {exc}") from exc
+    if not tokens:
+        raise ValueError("verify_cmd must be non-empty")
+    exe_tok = tokens[0]
+    is_exact_sys_python = exe_tok == sys.executable
+    # Prevent relative/repo-local binary shadowing (e.g. `./pytest` or `scripts/python`)!
+    if ("/" in exe_tok or "\\" in exe_tok) and not is_exact_sys_python:
+        raise ValueError(
+            f"MCP verify_cmd executable '{exe_tok}' may not contain path separators (use bare runner name on PATH)."
+        )
+    exe_name = os.path.basename(exe_tok).lower()
+    is_python_exe = is_exact_sys_python or exe_name in ("python", "python3") or exe_name.startswith("python3.")
+    if exe_name not in _MCP_SAFE_VERIFY_RUNNERS and not is_python_exe:
+        raise ValueError(
+            f"MCP verify_cmd executable '{exe_tok}' is not in the safe test-runner allowlist "
+            f"({sorted(_MCP_SAFE_VERIFY_RUNNERS)})."
+        )
+    for tok in tokens[1:]:
+        low = tok.lower()
+        if low in _MCP_FORBIDDEN_FLAGS or any(low.startswith(f"{fl}=") for fl in _MCP_FORBIDDEN_FLAGS):
+            raise ValueError(f"MCP verify_cmd forbids flag '{tok}'")
+        if is_python_exe and low.startswith("-c"):
+            raise ValueError("MCP verify_cmd forbids `python -c` inline code execution")
+    return s
+
 
 _VALID_VERIFY_MODES = frozenset({"auto", "code", "reason", "think", "fast", "lean"})
 
@@ -223,6 +287,126 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "default": "code",
                     "description": "Optional playbook domain filter (math, code, repo, lean, general).",
                 },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cortheon_god",
+        "description": (
+            "Run a Cortheon God-Mode mechanically-verified autonomous engine inside the OS sandbox: "
+            "`perf` (equivalence-locked 100x speedup racing), `prune` (safe AST/LLM codebase deletion "
+            "gated on verify_cmd), `chronicle` (mine git bug-fix history into dual-proven property tests), "
+            "or `invariants` (discover implicit invariants and formally PROVE via Z3 SMT or REFUTE with real counterexamples)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["perf", "prune", "chronicle", "invariants"],
+                    "description": "Which God-Mode engine to invoke.",
+                },
+                "file_path": {
+                    "type": "string",
+                    "description": "Target Python file path (required for `perf` and `invariants`).",
+                },
+                "harness_path": {
+                    "type": "string",
+                    "description": "Equivalence + benchmark harness Python file path (required for `perf`).",
+                },
+                "repo_path": {
+                    "type": "string",
+                    "description": "Target git repository path (required for `prune` and `chronicle`).",
+                },
+                "verify_cmd": {
+                    "type": "string",
+                    "default": "pytest -q",
+                    "description": "Shell verification command that must stay 100% green (for `prune`).",
+                },
+                "no_llm": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Run deterministic AST delta-debugging only without LLM calls (for `prune`).",
+                },
+                "apply": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Apply verified winning edits to disk (default: false).",
+                },
+                "max_items": {
+                    "type": "integer",
+                    "default": 5,
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "Max commits (`chronicle`) or invariants (`invariants`) or streams (`perf`).",
+                },
+                "url": {
+                    "type": "string",
+                    "description": "Optional OpenAI-compatible upstream model URL override.",
+                },
+                "language": {
+                    "type": "string",
+                    "enum": ["auto", "python", "cpp", "c", "rust", "go"],
+                    "default": "auto",
+                    "description": "Language override for `perf` (default: auto).",
+                },
+                "pathspec": {
+                    "type": "string",
+                    "description": "Optional git pathspec filter for `chronicle`.",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cortheon_auto",
+        "description": (
+            "Run Cortheon's unified autonomous pipeline (`SkillForge` JIT discovery -> optional `RepoForge v2` "
+            "multi-file patch -> `cortheon guard` adversarial diff gate -> optional Polyglot `PerfForge`, `PruneForge`, "
+            "`ChronicleForge`, and Z3 `InvariantForge`)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo_path": {"type": "string", "description": "Path to target git repository."},
+                "verify_cmd": {"type": "string", "default": "pytest -q", "description": "Verification shell command."},
+                "task": {"type": "string", "description": "Optional multi-file RepoForge v2 task."},
+                "enable_guard": {"type": "boolean", "default": True},
+                "enable_prune": {"type": "boolean", "default": False},
+                "prune_no_llm": {"type": "boolean", "default": False},
+                "enable_chronicle": {"type": "boolean", "default": False},
+                "invariants_file": {"type": "string"},
+                "apply": {"type": "boolean", "default": False},
+                "url": {"type": "string"},
+            },
+            "required": ["repo_path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "cortheon_climb",
+        "description": (
+            "Run Cortheon's closed-loop zero-weight Pareto hill-climber (`cortheon climb`) over `builtin:smoke` "
+            "or a local JSON/JSONL benchmark suite: mines train failures/rescues into counterexample-guided ACE "
+            "rules and runtime mutations, and promotes candidates ONLY on strict holdout Pareto gains."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "suite": {
+                    "type": "string",
+                    "default": "builtin:smoke",
+                    "description": "Suite reference: 'builtin:smoke' or path to a local .json/.jsonl task suite.",
+                },
+                "max_iters": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3},
+                "candidates_per_iter": {"type": "integer", "minimum": 1, "maximum": 6, "default": 2},
+                "streams": {"type": "integer", "enum": [2, 4, 8], "default": 4},
+                "stream": {"type": "boolean", "default": True},
+                "speculative": {"type": "boolean", "default": True},
+                "adaptive_compute": {"type": "boolean", "default": False},
+                "url": {"type": "string"},
             },
             "additionalProperties": False,
         },
@@ -680,10 +864,23 @@ class MCPServer:
         return self._resolve_url(None)
 
     def _resolve_url(self, override: Optional[str] = None) -> str:
-        # A pinned --url wins over per-call overrides: a prompt-injected tool call
-        # must not be able to redirect repo diffs/prompts to an attacker URL.
-        raw = self._explicit_url or override or os.environ.get("CORTHEON_URL") or DEFAULT_UPSTREAM_URL
-        return str(raw).strip().rstrip("/")
+        # Both an explicit --url and an operator-configured CORTHEON_URL pin the server:
+        # a prompt-injected tool call must not redirect repo diffs/prompts to an attacker URL.
+        # Even when unpinned, reject non-loopback per-call overrides unless explicitly opted in!
+        from .client import _is_loopback_url
+
+        pinned = self._explicit_url or (os.environ.get("CORTHEON_URL") or "").strip() or None
+        if pinned:
+            return str(pinned).strip().rstrip("/")
+        if override:
+            cand = str(override).strip().rstrip("/")
+            if not _is_loopback_url(cand) and os.environ.get("CORTHEON_MCP_ALLOW_REMOTE_URL") != "1":
+                raise ValueError(
+                    "Unpinned MCP server rejects non-loopback per-call 'url' overrides "
+                    "(configure --url / CORTHEON_URL or set CORTHEON_MCP_ALLOW_REMOTE_URL=1)."
+                )
+            return cand
+        return DEFAULT_UPSTREAM_URL.rstrip("/")
 
     async def handle_request(
         self,
@@ -909,9 +1106,8 @@ class MCPServer:
             verifier_url = args.get("verifier_url")
             if not isinstance(verifier_url, str) or not verifier_url.strip():
                 raise ValueError("cortheon_spec_verify requires a non-empty string 'verifier_url'")
-            pinned = self._explicit_url
-            if pinned:
-                drafter_url = verifier_url = pinned
+            drafter_url = self._resolve_url(drafter_url)
+            verifier_url = self._resolve_url(verifier_url)
             drafter_streams = args.get("drafter_streams", 3)
             if not _is_strict_int(drafter_streams) or not (1 <= drafter_streams <= 16):
                 raise ValueError("cortheon_spec_verify 'drafter_streams' must be an integer between 1 and 16")
@@ -936,6 +1132,125 @@ class MCPServer:
                 "prompt": prompt,
                 "repo_path": repo_path.strip() if repo_path else None,
                 "domain": domain.strip(),
+            }
+
+        if tool_name == "cortheon_god":
+            action = args.get("action")
+            if action not in ("perf", "prune", "chronicle", "invariants"):
+                raise ValueError("cortheon_god 'action' must be one of: perf, prune, chronicle, invariants")
+            file_path = args.get("file_path")
+            harness_path = args.get("harness_path")
+            repo_path = args.get("repo_path")
+            verify_cmd = args.get("verify_cmd", "pytest -q")
+            no_llm = args.get("no_llm", False)
+            apply = args.get("apply", False)
+            max_items = args.get("max_items", 5)
+            url = args.get("url")
+            if action == "perf" and not (isinstance(file_path, str) and file_path.strip() and isinstance(harness_path, str) and harness_path.strip()):
+                raise ValueError("cortheon_god action='perf' requires 'file_path' and 'harness_path'")
+            if action == "invariants" and not (isinstance(file_path, str) and file_path.strip()):
+                raise ValueError("cortheon_god action='invariants' requires 'file_path'")
+            if action in ("prune", "chronicle") and not (isinstance(repo_path, str) and repo_path.strip()):
+                raise ValueError(f"cortheon_god action='{action}' requires 'repo_path'")
+            if not isinstance(verify_cmd, str) or not verify_cmd.strip():
+                raise ValueError("cortheon_god 'verify_cmd' must be a non-empty string")
+            if action == "prune":
+                verify_cmd = _validate_mcp_verify_cmd(verify_cmd)
+            if not isinstance(no_llm, bool) or not isinstance(apply, bool):
+                raise ValueError("cortheon_god 'no_llm' and 'apply' must be booleans")
+            if not _is_strict_int(max_items) or not (1 <= max_items <= 20):
+                raise ValueError("cortheon_god 'max_items' must be an integer between 1 and 20")
+            if url is not None and (not isinstance(url, str) or not url.strip()):
+                raise ValueError("cortheon_god 'url' must be a non-empty string when provided")
+            return {
+                "action": action,
+                "file_path": file_path.strip() if isinstance(file_path, str) else None,
+                "harness_path": harness_path.strip() if isinstance(harness_path, str) else None,
+                "repo_path": repo_path.strip() if isinstance(repo_path, str) else None,
+                "verify_cmd": verify_cmd.strip(),
+                "no_llm": no_llm,
+                "apply": apply,
+                "max_items": max_items,
+                "language": str(args.get("language", "auto")),
+                "pathspec": args.get("pathspec").strip() if isinstance(args.get("pathspec"), str) and args.get("pathspec").strip() else None,
+                "url": self._resolve_url(url),
+            }
+
+        if tool_name == "cortheon_auto":
+            repo_path = args.get("repo_path")
+            if not isinstance(repo_path, str) or not repo_path.strip():
+                raise ValueError("cortheon_auto requires a non-empty string 'repo_path'")
+            verify_cmd = args.get("verify_cmd", "pytest -q")
+            if not isinstance(verify_cmd, str) or not verify_cmd.strip():
+                raise ValueError("cortheon_auto 'verify_cmd' must be a non-empty string")
+            verify_cmd = _validate_mcp_verify_cmd(verify_cmd)
+            for bfield in ("enable_guard", "enable_prune", "prune_no_llm", "enable_chronicle", "apply"):
+                if bfield in args and not isinstance(args[bfield], bool):
+                    raise ValueError(f"cortheon_auto '{bfield}' must be a boolean")
+            url = args.get("url")
+            if url is not None and (not isinstance(url, str) or not url.strip()):
+                raise ValueError("cortheon_auto 'url' must be a non-empty string when provided")
+            return {
+                "repo_path": repo_path.strip(),
+                "verify_cmd": verify_cmd.strip(),
+                "task": args.get("task").strip() if isinstance(args.get("task"), str) and args.get("task").strip() else None,
+                "enable_guard": bool(args.get("enable_guard", True)),
+                "enable_prune": bool(args.get("enable_prune", False)),
+                "prune_no_llm": bool(args.get("prune_no_llm", False)),
+                "enable_chronicle": bool(args.get("enable_chronicle", False)),
+                "invariants_file": args.get("invariants_file").strip() if isinstance(args.get("invariants_file"), str) and args.get("invariants_file").strip() else None,
+                "apply": bool(args.get("apply", False)),
+                "url": self._resolve_url(url),
+            }
+
+        if tool_name == "cortheon_climb":
+            allowed_keys = {
+                "suite",
+                "max_iters",
+                "candidates_per_iter",
+                "streams",
+                "stream",
+                "speculative",
+                "adaptive_compute",
+                "url",
+            }
+            extra_keys = sorted(set(args.keys()) - allowed_keys)
+            if extra_keys:
+                raise ValueError(f"cortheon_climb received unsupported parameter(s): {', '.join(extra_keys)}")
+            suite = args.get("suite", "builtin:smoke")
+            if not isinstance(suite, str) or not suite.strip():
+                raise ValueError("cortheon_climb 'suite' must be a non-empty string")
+            suite = suite.strip()
+            if suite != "builtin:smoke":
+                sp = Path(suite)
+                if sp.suffix.lower() not in (".json", ".jsonl"):
+                    raise ValueError("cortheon_climb 'suite' file must have .json or .jsonl extension")
+                if not sp.is_file():
+                    raise ValueError(f"cortheon_climb 'suite' file not found: {suite}")
+            max_iters = args.get("max_iters", 3)
+            if isinstance(max_iters, bool) or not isinstance(max_iters, int) or not (1 <= max_iters <= 10):
+                raise ValueError("cortheon_climb 'max_iters' must be an integer between 1 and 10")
+            cands = args.get("candidates_per_iter", 2)
+            if isinstance(cands, bool) or not isinstance(cands, int) or not (1 <= cands <= 6):
+                raise ValueError("cortheon_climb 'candidates_per_iter' must be an integer between 1 and 6")
+            streams = args.get("streams", 4)
+            if isinstance(streams, bool) or streams not in (2, 4, 8):
+                raise ValueError("cortheon_climb 'streams' must be 2, 4, or 8")
+            for bfield in ("stream", "speculative", "adaptive_compute"):
+                if bfield in args and not isinstance(args[bfield], bool):
+                    raise ValueError(f"cortheon_climb '{bfield}' must be a boolean")
+            url = args.get("url")
+            if url is not None and (not isinstance(url, str) or not url.strip()):
+                raise ValueError("cortheon_climb 'url' must be a non-empty string when provided")
+            return {
+                "suite": suite,
+                "max_iters": max_iters,
+                "candidates_per_iter": cands,
+                "streams": streams,
+                "stream": bool(args.get("stream", True)),
+                "speculative": bool(args.get("speculative", True)),
+                "adaptive_compute": bool(args.get("adaptive_compute", False)),
+                "url": self._resolve_url(url),
             }
 
         raise ValueError(f"Unknown tool: {tool_name}")
@@ -970,6 +1285,8 @@ class MCPServer:
                 "verified": res.verified,
                 "wall_s": round(res.wall_s, 3),
                 "token_stats": res.token_stats,
+                "cancelled_calls": res.cancelled_calls,
+                "usage_complete": res.usage_complete,
                 "lesson_learned": res.lesson_learned,
             }
 
@@ -1047,6 +1364,136 @@ class MCPServer:
                 "playbook_bullet_ids": used_ids,
                 "formatted": prompt_block,
             }
+
+        if tool_name == "cortheon_god":
+            from pathlib import Path as _Path
+            from .god_mode import (
+                run_chronicle_forge,
+                run_invariant_forge,
+                run_perf_forge,
+                run_prune_forge,
+            )
+
+            action = args["action"]
+            strict_sb = os.environ.get("CORTHEON_STRICT_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+            if action == "prune" and args["no_llm"]:
+                rep = await run_prune_forge(
+                    args["repo_path"],
+                    args["verify_cmd"],
+                    client=None,
+                    apply_winner=args["apply"],
+                    enable_semantic_consolidation=False,
+                    strict_sandbox=strict_sb,
+                    on_event=on_event,
+                )
+                return rep.to_dict()
+
+            client = TensorFoldClient(
+                base_url=args["url"],
+                model=self.model,
+                api_key=self.api_key,
+            )
+            try:
+                await client.probe()
+                if action == "perf":
+                    rep = await run_perf_forge(
+                        client,
+                        _Path(args["file_path"]).read_text(encoding="utf-8"),
+                        _Path(args["harness_path"]).read_text(encoding="utf-8"),
+                        language=args.get("language", "auto"),
+                        file_path=args["file_path"],
+                        num_streams=min(4, args["max_items"]),
+                        on_event=on_event,
+                    )
+                    if args["apply"] and rep.ok and rep.winner_code:
+                        _Path(args["file_path"]).write_text(rep.winner_code, encoding="utf-8")
+                    return rep.to_dict()
+                if action == "prune":
+                    rep = await run_prune_forge(
+                        args["repo_path"],
+                        args["verify_cmd"],
+                        client=client,
+                        apply_winner=args["apply"],
+                        enable_semantic_consolidation=True,
+                        strict_sandbox=strict_sb,
+                        on_event=on_event,
+                    )
+                    return rep.to_dict()
+                if action == "chronicle":
+                    rep = await run_chronicle_forge(
+                        client,
+                        args["repo_path"],
+                        max_commits=args["max_items"],
+                        pathspec=args.get("pathspec"),
+                        on_event=on_event,
+                    )
+                    return rep.to_dict()
+                rep = await run_invariant_forge(
+                    client,
+                    _Path(args["file_path"]).read_text(encoding="utf-8"),
+                    max_invariants=args["max_items"],
+                    on_event=on_event,
+                )
+                return rep.to_dict()
+            finally:
+                await client.close()
+
+        if tool_name == "cortheon_auto":
+            from .auto_forge import AutoForgeConfig, run_auto_forge
+
+            cfg = AutoForgeConfig(
+                repo_dir=args["repo_path"],
+                verify_cmd=args["verify_cmd"],
+                task=args["task"],
+                enable_guard=args["enable_guard"],
+                enable_prune=args["enable_prune"],
+                prune_no_llm=args["prune_no_llm"],
+                enable_chronicle=args["enable_chronicle"],
+                invariants_file=args["invariants_file"],
+                apply=args["apply"],
+                strict_sandbox=os.environ.get("CORTHEON_STRICT_SANDBOX", "").strip().lower() in ("1", "true", "yes"),
+            )
+            needs_llm = bool(
+                args["task"]
+                or args["enable_guard"]
+                or (args["enable_prune"] and not args["prune_no_llm"])
+                or args["enable_chronicle"]
+                or args["invariants_file"]
+            )
+            if not needs_llm:
+                rep = await run_auto_forge(None, cfg, on_event=on_event)
+                return rep.to_dict()
+            client = TensorFoldClient(base_url=args["url"], model=self.model, api_key=self.api_key)
+            try:
+                await client.probe()
+                rep = await run_auto_forge(client, cfg, on_event=on_event)
+                return rep.to_dict()
+            finally:
+                await client.close()
+
+        if tool_name == "cortheon_climb":
+            import tempfile
+            from .climb import ClimbConfig, ClimbStrategy, run_climb
+
+            with tempfile.TemporaryDirectory(prefix="cortheon_mcp_climb_") as tmp_dir:
+                cfg = ClimbConfig(
+                    base_url=args["url"],
+                    model=self.model,
+                    api_key=self.api_key,
+                    max_iters=args["max_iters"],
+                    candidates_per_iter=args["candidates_per_iter"],
+                    work_dir=Path(tmp_dir),
+                    trainer_cmd=None,  # MCP never executes arbitrary external trainer shells
+                    initial_strategy=ClimbStrategy(
+                        streams=args["streams"],
+                        stream=args["stream"],
+                        speculative=args["speculative"],
+                        adaptive_compute=args["adaptive_compute"],
+                        label="baseline",
+                    ),
+                )
+                receipt = await run_climb(args["suite"], cfg, on_event=on_event)
+                return receipt.to_dict()
 
         raise ValueError(f"Unknown tool: {tool_name}")
 
