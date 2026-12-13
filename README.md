@@ -63,14 +63,14 @@ Copy and paste this prompt into **Claude Code**, **Codex**, **Cursor**, or **Ope
 
 ```text
 Set up LoopCD-Cortheon on this machine:
-1. Check `nvidia-smi`, OS, `python3`, `zig`, and `nvcc` first.
-   - If I have an NVIDIA CUDA GPU (`sm_86`/`sm_89`/`sm_120`/`sm_121`) with CUDA 13+, `nvcc >= 13.2`, and Zig `0.17.0`, build the full native TensorFold stack (Option B):
+1. Check `nvidia-smi --query-gpu=name,compute_cap,memory.total,driver_version --format=csv`, OS, `python3`, `zig`, and `nvcc` (check `PATH` and `/usr/local/cuda*/bin/nvcc`) first.
+   - If I have Linux + an NVIDIA CUDA GPU (`sm_86`/`sm_89`/`sm_120`/`sm_121`) with `>= 16 GiB` VRAM, CUDA `13+` driver, `nvcc >= 13.2`, and Zig `0.17.0`, build the full native TensorFold stack (Option B):
      - Clone `https://github.com/Maxrio9/TensorFold.git` branch `inkling2-mini-sm-aware` (contains LoopCD-Logits, SM-aware EXL3 kernels, and Patch 0050 pre-applied).
-     - Compile with `zig build native -Dsm=<detected_sm> -Dnvcc="$(command -v nvcc)" -Doptimize=safe` (add `-Dtarget=aarch64-linux-gnu.2.28` on DGX Spark `sm_121`).
-     - Download `Maxrio/Inkling-2-Mini-exl3` (`3.3bpw` on 16 GB VRAM or `4.0bpw` on 24 GB+) plus DFlash2 (`Maxrio/Inkling-2-Mini-DFlash2-FP8` on Blackwell or `incoai/Inkling-2-Mini-DFlash2` on RTX 30/40) and start `tensorfold-native serve` with `--kv-cache fp8 --parallel 8 --loopcd-logits 0.5 --port 8080`.
-   - Otherwise, use my already-running local OpenAI-compatible server as upstream (`http://127.0.0.1:8080/v1`, Ollama `:11434/v1`, or LM Studio `:1234/v1`).
-2. Clone `https://github.com/Maxrio9/loopcd-cortheon.git`, create a venv with Python 3.11+ (`uv venv .venv && uv pip install --python .venv/bin/python -e .`), run `.venv/bin/cortheon doctor`, and test `.venv/bin/cortheon showdown --url http://127.0.0.1:8080/v1`.
-3. Start `.venv/bin/cortheon proxy --upstream http://127.0.0.1:8080/v1 --port 18652` and tell me the ready OpenAI endpoint (`http://127.0.0.1:18652/v1`) and Cockpit URL (`http://127.0.0.1:18652/ui`).
+     - Compile with `zig build native -Dsm=<detected_sm> -Dnvcc="<detected_nvcc>" -Doptimize=safe` (add `-Dtarget=aarch64-linux-gnu.2.28` on DGX Spark `sm_121`).
+     - Download `Maxrio/Inkling-2-Mini-exl3` (`3.3bpw` on 16 GB VRAM or `4.0bpw` on 24 GB+) plus DFlash2 (`Maxrio/Inkling-2-Mini-DFlash2-FP8` on Blackwell or `incoai/Inkling-2-Mini-DFlash2` on RTX 30/40), start `tensorfold-native serve` with `--kv-cache fp8 --parallel 8 --loopcd-logits 0.5 --port 8080`, and set `UPSTREAM_URL=http://127.0.0.1:8080/v1`.
+   - Otherwise, use my already-running local OpenAI-compatible server as `UPSTREAM_URL` (for example `http://127.0.0.1:8080/v1`, Ollama `http://127.0.0.1:11434/v1`, LM Studio `http://127.0.0.1:1234/v1`, or a custom port).
+2. Clone `https://github.com/Maxrio9/loopcd-cortheon.git`, create a venv with Python 3.11+ (`uv venv .venv && uv pip install --python .venv/bin/python -e .`), run `.venv/bin/cortheon doctor --url "$UPSTREAM_URL"` as the startup check (and optionally `.venv/bin/cortheon showdown --url "$UPSTREAM_URL"` to benchmark).
+3. Start `.venv/bin/cortheon proxy --upstream "$UPSTREAM_URL" --port 18652` and tell me the ready OpenAI endpoint (`http://127.0.0.1:18652/v1`) and Cockpit URL (`http://127.0.0.1:18652/ui`).
 ```
 
 ### Option A: One-command quickstart (works today with any local server)
@@ -78,17 +78,19 @@ Set up LoopCD-Cortheon on this machine:
 Use this with **Ollama**, **llama.cpp**, **vLLM**, **LM Studio**, or **TensorFold**:
 
 ```sh
-git clone https://github.com/Maxrio9/loopcd-cortheon.git && cd loopcd-cortheon && \
+UPSTREAM_URL=http://127.0.0.1:8080/v1 && \
+  git clone https://github.com/Maxrio9/loopcd-cortheon.git && cd loopcd-cortheon && \
   (command -v uv >/dev/null && uv venv .venv && uv pip install --python .venv/bin/python -e . || { python3 -m venv .venv && .venv/bin/pip install -e .; }) && \
-  .venv/bin/cortheon showdown --url http://127.0.0.1:8080/v1 && \
-  .venv/bin/cortheon proxy --upstream http://127.0.0.1:8080/v1 --port 18652
+  .venv/bin/cortheon doctor --url "$UPSTREAM_URL" && \
+  .venv/bin/cortheon proxy --upstream "$UPSTREAM_URL" --port 18652
 ```
 
-Swap `--upstream` for your server (`http://127.0.0.1:11434/v1` for Ollama, `:8080/v1` for llama.cpp/TensorFold, `:1234/v1` for LM Studio). Add `--model <id>` if your backend requires a specific model name.
+Swap `UPSTREAM_URL` for your server (`http://127.0.0.1:11434/v1` for Ollama, `http://127.0.0.1:8080/v1` for llama.cpp/TensorFold, `http://127.0.0.1:1234/v1` for LM Studio, or your custom port). Add `--model <id>` to `doctor` and `proxy` if your backend requires a specific model name.
 
 - Point your apps at `http://127.0.0.1:18652/v1` using model `cortheon` (auto-routes), `cortheon:reason`, `cortheon:code`, `cortheon:think`, or `cortheon:fast`, or open the live dashboard at `http://127.0.0.1:18652/ui`.
+- Run `.venv/bin/cortheon showdown --url "$UPSTREAM_URL"` for an optional live side-by-side benchmark before or after starting the proxy.
 - Install `/cortheon` into Claude Code, Codex, Cursor, OpenCode, OMP, or Pi: `.venv/bin/cortheon install-commands --harness all`.
-- Run `.venv/bin/cortheon doctor` anytime to verify your sandbox (`bwrap` on Linux) and backend connection. See [`GETTING_STARTED.md`](GETTING_STARTED.md) for per-harness configs and challenge prompts.
+- Run `.venv/bin/cortheon doctor --url "$UPSTREAM_URL"` anytime to verify your sandbox (`bwrap` on Linux) and backend connection. See [`GETTING_STARTED.md`](GETTING_STARTED.md) for per-harness configs and challenge prompts.
 
 *(Option A gives you Gated Cortheon and client-side `stray_rescue.py`; for engine-level **LoopCD-Logits**, use **Option B** on NVIDIA CUDA.)*
 
