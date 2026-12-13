@@ -45,7 +45,7 @@ Cortheon runs cleanly against **unmodified** Basalt when launched with `--basalt
 Verify locally without modifying main checkout:
 
 ```bash
-git -C /path/to/basalt-qwen4 apply --check patches/basalt-cortheon-compat.patch
+git -C /path/to/basalt-qwen4 apply --check /path/to/loopcd-cortheon/patches/basalt-cortheon-compat.patch
 ```
 
 ---
