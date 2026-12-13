@@ -299,6 +299,14 @@ def _pick_language(tool: str, key: str, code: str, lang: Optional[str]) -> str:
             return "python"
         if low in {"bash", "sh", "shell", "zsh"}:
             return "bash"
+        if low in {"cpp", "c++", "cxx", "cc", "hpp"}:
+            return "cpp"
+        if low in {"c", "h"}:
+            return "c"
+        if low in {"rust", "rs"}:
+            return "rust"
+        if low in {"go", "golang"}:
+            return "go"
     if tool.lower() in _PYTHON_NAMES:
         return "python"
     shell = tool.lower() in _SHELL_NAMES or key in {"command", "cmd"}
@@ -447,6 +455,8 @@ def _rescue_inkling_markers(text: str) -> Optional[StrayRescueResult]:
 
 
 def _rescue_tool_call_tags(text: str) -> Optional[StrayRescueResult]:
+    if has_fence(text):
+        return None
     matches = list(_TOOL_CALL_TAG_RE.finditer(text))
     if not matches:
         return None

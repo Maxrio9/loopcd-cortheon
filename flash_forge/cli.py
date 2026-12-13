@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Optional
 
 
+from .auto_forge import AutoForgeConfig, run_auto_forge
+from .climb import ClimbConfig, ClimbStrategy, format_climb_summary, run_climb
 from .client import TensorFoldClient
 from .code_forge import CodeForgeTrace
 from .dev_agent import run_dev_forge
@@ -31,6 +33,12 @@ from .evolve import (
     merge_npz_adapters,
 )
 from .flywheel import export_dpo_jsonl, export_sft_jsonl, format_export_summary, harvest_from_results_dir
+from .god_mode import (
+    run_chronicle_forge,
+    run_invariant_forge,
+    run_perf_forge,
+    run_prune_forge,
+)
 from .guard import (
     SUPPORTED_RUNNERS,
     format_guard_report,
@@ -52,7 +60,7 @@ from .skill_loader import SkillPack
 from .spec_verify import solve_spec_verify
 from .think_forge import ThinkForgeTrace
 
-_VERSION = "2.8.0"
+_VERSION = "2.11.0"
 
 _STREAMS_HELP = (
     "Parallel verification streams (2, 4, or 8): "
@@ -85,12 +93,18 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_solve.add_argument("--deep", action="store_true")
     p_solve.add_argument("--hardware", choices=["auto", "single_gpu", "multi_gpu", "api"], default="auto", help="Hardware parallelism profile (default: auto)")
     p_solve.add_argument("--probe-hardware", action="store_true", help="Probe live C={1,2,4} concurrency scaling before resolving policy")
-    p_solve.add_argument("--gate-confidence", type=float, default=0.80, help="Minimum router logprob confidence required to escalate out of direct")
+    p_solve.add_argument("--gate-confidence", type=float, default=0.60, help="Minimum router logprob confidence required to escalate out of direct")
     p_solve.add_argument("--gate-margin", type=float, default=0.35, help="Minimum router logprob margin required to escalate out of direct")
+    p_solve.add_argument("--enable-loopcd", action="store_true", help="Opt in to LoopCD request fields (default OFF: pure Cortheon over standard /v1/chat/completions)")
+    p_solve.add_argument("--basalt-answer-room", default=None, help="Match Basalt --answer-room setting ('auto', '0', or integer like '8192')")
+    p_solve.add_argument("--require-secondary-confirm", action="store_true", help="Require secondary YES/NO confirmation when router logprobs or margin are missing")
     p_solve.add_argument("--no-strict-gates", action="store_true", help="Disable strict escalation confidence & domain eligibility gates")
     p_solve.add_argument("--no-memory", action="store_true")
     p_solve.add_argument("--card-free", action="store_true", help="Bypass static prompt cards; use SkillForge JIT discovery + ACE/GEPA self-curated playbook")
     p_solve.add_argument("--active-probe", action="store_true", help="Allow model-directed live sandbox REPL API/environment probing before solving")
+    p_solve.add_argument("--stream", action="store_true", help="Stream SSE tokens from upstream for socket-level early-abort cancellation")
+    p_solve.add_argument("--speculative", action="store_true", help="Speculatively execute closed Python code fences in sandbox while streaming")
+    p_solve.add_argument("--adaptive", action="store_true", help="Enable difficulty-aware adaptive thinking budgets")
     p_solve.add_argument("--record-flywheel", action="store_true", help="Auto-record verified Wave-2 rescue pairs to ~/.cortheon/flywheel.jsonl")
     p_solve.add_argument("--flywheel-path", default=None, help="Optional custom JSONL path for --record-flywheel")
     p_solve.add_argument("-q", "--quiet", action="store_true", help="Suppress live per-slot progress lines on stderr")
@@ -98,20 +112,50 @@ def main(argv: Optional[list[str]] = None) -> None:
     p_proxy = sub.add_parser("proxy", help="Start drop-in OpenAI (/v1/chat/completions) + Anthropic (/v1/messages) proxy")
     p_proxy.add_argument("--upstream", default="http://127.0.0.1:8080/v1")
     p_proxy.add_argument("--referee-url", default=None)
-    p_proxy.add_argument("--model", default=None, help="Optional upstream model ID override when backend serves multiple models")
+    p_proxy.add_argument("--model", default=None, help="Optional upstream model ID or advertised alias override")
     p_proxy.add_argument("--host", default="127.0.0.1")
     p_proxy.add_argument("--port", type=int, default=18652)
     p_proxy.add_argument("--streams", type=int, default=4, help=_STREAMS_HELP)
     p_proxy.add_argument("--hardware", choices=["auto", "single_gpu", "multi_gpu", "api"], default="auto", help="Hardware parallelism profile (default: auto)")
     p_proxy.add_argument("--probe-hardware", action="store_true", help="Probe live C={1,2,4} concurrency scaling on startup")
-    p_proxy.add_argument("--gate-confidence", type=float, default=0.80, help="Minimum router logprob confidence required to escalate out of direct")
+    p_proxy.add_argument("--gate-confidence", type=float, default=0.60, help="Minimum router logprob confidence required to escalate out of direct")
     p_proxy.add_argument("--gate-margin", type=float, default=0.35, help="Minimum router logprob margin required to escalate out of direct")
+    p_proxy.add_argument("--enable-loopcd", action="store_true", help="Opt in to LoopCD request fields (default OFF: pure Cortheon over standard /v1/chat/completions)")
+    p_proxy.add_argument("--basalt-answer-room", default=None, help="Match Basalt --answer-room setting ('auto', '0', or integer like '8192')")
+    p_proxy.add_argument("--require-secondary-confirm", action="store_true", help="Require secondary YES/NO confirmation when router logprobs or margin are missing")
     p_proxy.add_argument("--no-strict-gates", action="store_true", help="Disable strict escalation confidence & domain eligibility gates")
     p_proxy.add_argument("--no-code-hc2", action="store_true", help="Disable fast CodeForge hc2 profile in favor of full deep multi-wave repair")
     p_proxy.add_argument("--reason-deep-budget", type=int, default=26000, help="Deep escalation thinking budget for ReasonForge Wave 2/3 (default: 26000)")
+    p_proxy.add_argument("--stream", action="store_true", help="Stream upstream completions for instant socket cancellation and speculative execution")
+    p_proxy.add_argument("--adaptive", action="store_true", help="Enable difficulty-aware adaptive thinking budgets")
     p_proxy.add_argument("--no-auto-rescue", action="store_true", help="Disable automatic B=3 death-spiral rescue on tool-calling loops")
     p_proxy.add_argument("--record-flywheel", action="store_true", help="Auto-record verified Wave-2 rescue pairs to ~/.cortheon/flywheel.jsonl")
     p_proxy.add_argument("--flywheel-path", default=None, help="Optional custom JSONL path for --record-flywheel")
+
+    p_climb = sub.add_parser(
+        "climb",
+        help="Closed-loop Pareto hill-climber: train failure mining -> ACE/runtime/LoRA mutations -> frozen holdout gate",
+    )
+    p_climb.add_argument("--suite", default="builtin:smoke", help="Benchmark suite JSON/JSONL path or 'builtin:smoke'")
+    p_climb.add_argument("--url", default="http://127.0.0.1:8080/v1", help="OpenAI-compatible backend URL")
+    p_climb.add_argument("--model", default=None, help="Optional model ID or alias override")
+    p_climb.add_argument("--api-key", default=None, help="Optional Bearer API key")
+    p_climb.add_argument("--iters", type=int, default=4, help="Maximum hill-climbing iterations (default: 4)")
+    p_climb.add_argument("--candidates", type=int, default=3, help="Max candidate mutations evaluated per iteration")
+    p_climb.add_argument("--patience", type=int, default=2, help="Stop early after N non-improving iterations")
+    p_climb.add_argument("--holdout", type=float, default=0.4, help="Holdout split fraction when tasks have no explicit split")
+    p_climb.add_argument("--seed", type=int, default=42, help="Deterministic train/holdout split seed")
+    p_climb.add_argument("--streams", type=int, default=4, help="Initial champion stream width (default: 4)")
+    p_climb.add_argument("--stream", action="store_true", help="Start champion with SSE streaming enabled")
+    p_climb.add_argument("--speculative", action="store_true", help="Start champion with speculative sandbox execution enabled")
+    p_climb.add_argument("--adaptive", action="store_true", help="Start champion with adaptive compute budgets enabled")
+    p_climb.add_argument("--work-dir", default=".cortheon/climb", help="Directory for atomic ledger, champion JSON, and flywheel.jsonl")
+    p_climb.add_argument("--out", default=None, help="Optional output path for final ClimbReceipt JSON")
+    p_climb.add_argument("--trainer-cmd", default=None, help="Optional local LoRA trainer command with {train_jsonl} and {out_dir}")
+    p_climb.add_argument("--max-regressions", type=int, default=0, help="Max allowed holdout regressions (default: 0)")
+    p_climb.add_argument("--require-significance", action="store_true", help="Require exact McNemar p <= 0.05 for accuracy promotion")
+    p_climb.add_argument("--json", dest="as_json", action="store_true", help="Print full ClimbReceipt JSON")
+    p_climb.add_argument("-q", "--quiet", action="store_true", help="Suppress live progress lines on stderr")
 
     p_show = sub.add_parser("showdown", help="Run a live 60-second Vanilla vs Cortheon knockout on your local model")
     p_show.add_argument("--url", default="http://127.0.0.1:8080/v1")
@@ -242,11 +286,68 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     p_mcp = sub.add_parser(
         "mcp",
-        help="Run zero-dependency stdio MCP server exposing cortheon_verify, cortheon_guard, cortheon_spec_verify, and cortheon_doctor",
+        help="Run zero-dependency stdio MCP server exposing cortheon_verify, cortheon_guard, cortheon_spec_verify, cortheon_discover, cortheon_god, cortheon_auto, and cortheon_doctor",
     )
     p_mcp.add_argument("--url", default=None, help="Default upstream OpenAI-compatible URL (or set CORTHEON_URL)")
     p_mcp.add_argument("--api-key", default=None)
     p_mcp.add_argument("--model", default=None)
+
+    p_god = sub.add_parser(
+        "god",
+        help="Polyglot God-Mode Suite: perf (Python/C++/C/Rust/Go 100x racing), prune (polyglot safe deletion), chronicle (git bugs -> property tests), invariants (Z3 proofs/counterexamples)",
+    )
+    p_god.add_argument("action", choices=["perf", "prune", "chronicle", "invariants"])
+    p_god.add_argument("--url", default="http://127.0.0.1:8080/v1")
+    p_god.add_argument("--api-key", default=None)
+    p_god.add_argument("--model", default=None)
+    p_god.add_argument("--file", default=None, help="Target source file (for `perf` and `invariants`)")
+    p_god.add_argument("--harness", default=None, help="Equivalence + benchmark harness file (for `perf`)")
+    p_god.add_argument("--lang", choices=["auto", "python", "cpp", "c", "rust", "go"], default="auto", help="Language override (for `perf`)")
+    p_god.add_argument("--repo", default=".", help="Target git repository (for `prune` and `chronicle`)")
+    p_god.add_argument("--verify", default="pytest -q", help="Verification shell command (for `prune`)")
+    p_god.add_argument("--ext", nargs="+", default=None, help="Optional file extensions to prune (e.g. .cpp .hpp .rs .go .py)")
+    p_god.add_argument("--pathspec", default=None, help="Optional git pathspec filter (for `chronicle`)")
+    p_god.add_argument("--streams", type=int, default=0, help="Parallel streams for `perf` (0 = hardware-aware auto)")
+    p_god.add_argument("--hardware-profile", choices=["auto", "single_gpu", "multi_gpu", "api"], default="auto", help="Hardware topology profile for auto concurrency sizing")
+    p_god.add_argument("--trials", type=int, default=5, help="Benchmark timing trials (for `perf`)")
+    p_god.add_argument("--max-commits", type=int, default=8, help="Max historical bug-fix commits to mine (for `chronicle`)")
+    p_god.add_argument("--max-invariants", type=int, default=5, help="Max implicit invariants to prove/refute (for `invariants`)")
+    p_god.add_argument("--no-llm", action="store_true", help="Phase-1 deterministic polyglot delta-debugging only (for `prune`)")
+    p_god.add_argument("--guard", action="store_true", help="Also run `cortheon guard` adversarial equivalence check (for `prune`)")
+    p_god.add_argument("--apply", action="store_true", help="Apply proven winner back to disk (for `perf` and `prune`)")
+    p_god.add_argument("--out", default=None, help="Write generated output file (e.g. property test suite for `chronicle`)")
+    p_god.add_argument("--thinking", action="store_true", help="Allow reasoning/thinking tokens on hybrid thinking backends")
+    p_god.add_argument("-q", "--quiet", action="store_true")
+    p_god.add_argument("--json", dest="as_json", action="store_true")
+
+    p_auto = sub.add_parser(
+        "auto",
+        help="Unified autonomous pipeline chaining SkillForge -> RepoForge v2 -> Guard -> Polyglot God-Mode",
+    )
+    p_auto.add_argument("--repo", default=".", help="Target git repository path")
+    p_auto.add_argument("--verify", default="pytest -q", help="Shell verification command")
+    p_auto.add_argument("--task", default=None, help="Optional RepoForge v2 multi-file engineering task")
+    p_auto.add_argument("--url", default="http://127.0.0.1:8080/v1")
+    p_auto.add_argument("--api-key", default=None)
+    p_auto.add_argument("--model", default=None)
+    p_auto.add_argument("--no-guard", action="store_true", help="Skip `cortheon guard` adversarial diff gate")
+    p_auto.add_argument("--perf-file", default=None, help="Optional source file for PerfForge speedup stage")
+    p_auto.add_argument("--perf-harness", default=None, help="Optional harness file for PerfForge speedup stage")
+    p_auto.add_argument("--perf-lang", choices=["auto", "python", "cpp", "c", "rust", "go"], default="auto")
+    p_auto.add_argument("--prune", action="store_true", help="Run polyglot PruneForge dead-code deletion stage")
+    p_auto.add_argument("--prune-no-llm", action="store_true", help="Deterministic AST/brace prune only")
+    p_auto.add_argument("--chronicle", action="store_true", help="Run ChronicleForge git-history property test synthesis")
+    p_auto.add_argument("--chronicle-max-commits", type=int, default=5)
+    p_auto.add_argument("--chronicle-pathspec", default=None)
+    p_auto.add_argument("--chronicle-out", default=None)
+    p_auto.add_argument("--invariants-file", default=None, help="Optional Python file for Z3 InvariantForge stage")
+    p_auto.add_argument("--invariants-max", type=int, default=5)
+    p_auto.add_argument("--streams", type=int, default=0, help="Parallel streams override (0 = hardware-aware auto)")
+    p_auto.add_argument("--hardware-profile", choices=["auto", "single_gpu", "multi_gpu", "api"], default="auto")
+    p_auto.add_argument("--apply", action="store_true", help="Apply guard-verified edits to disk")
+    p_auto.add_argument("--thinking", action="store_true")
+    p_auto.add_argument("-q", "--quiet", action="store_true")
+    p_auto.add_argument("--json", dest="as_json", action="store_true")
 
     p_dpo = sub.add_parser(
         "export-dpo",
@@ -569,8 +670,48 @@ def main(argv: Optional[list[str]] = None) -> None:
             gate_min_margin=args.gate_margin,
             code_hc2=not args.no_code_hc2,
             reason_deep_escalate_budget=args.reason_deep_budget,
+            loopcd_enabled=bool(args.enable_loopcd),
+            basalt_answer_room=args.basalt_answer_room,
+            require_secondary_confirm=bool(args.require_secondary_confirm),
+            stream=bool(args.stream),
+            adaptive_compute=bool(args.adaptive),
         )
         uvicorn.run(app, host=args.host, port=args.port)
+        return
+
+    if args.cmd == "climb":
+        async def _run_climb() -> None:
+            _, on_event = make_progress_callback(quiet=args.quiet)
+            init_strat = ClimbStrategy(
+                streams=args.streams,
+                stream=bool(args.stream),
+                speculative=bool(args.speculative),
+                adaptive_compute=bool(args.adaptive),
+                label="baseline",
+            )
+            cfg = ClimbConfig(
+                base_url=args.url,
+                model=args.model,
+                api_key=args.api_key,
+                max_iters=args.iters,
+                candidates_per_iter=args.candidates,
+                patience=args.patience,
+                holdout_fraction=args.holdout,
+                split_seed=args.seed,
+                work_dir=Path(args.work_dir),
+                out_path=Path(args.out) if args.out else None,
+                max_regressions=args.max_regressions,
+                require_significance=bool(args.require_significance),
+                trainer_cmd=args.trainer_cmd,
+                initial_strategy=init_strat,
+            )
+            receipt = await run_climb(args.suite, cfg, on_event=on_event)
+            if args.as_json:
+                print(json.dumps(receipt.to_dict(), indent=2))
+            else:
+                print(format_climb_summary(receipt))
+
+        asyncio.run(_run_climb())
         return
 
     if args.cmd == "showdown":
@@ -623,6 +764,189 @@ def main(argv: Optional[list[str]] = None) -> None:
             print(format_playbook_table(bullets))
         return
 
+    if args.cmd == "god":
+        async def _run_god() -> None:
+            _, on_event = make_progress_callback(quiet=args.quiet)
+            if args.action == "perf":
+                if not (args.file and args.harness):
+                    raise SystemExit("`cortheon god perf` requires `--file <module.py>` and `--harness <harness.py>`")
+                base_src = Path(args.file).read_text(encoding="utf-8")
+                harn_src = Path(args.harness).read_text(encoding="utf-8")
+                async with TensorFoldClient(base_url=args.url, api_key=args.api_key, model=args.model) as client:
+                    await client.probe()
+                    res = await run_perf_forge(
+                        client,
+                        base_src,
+                        harn_src,
+                        language=args.lang,
+                        file_path=args.file,
+                        num_streams=args.streams if args.streams > 0 else None,
+                        hardware_profile=args.hardware_profile,
+                        trials=args.trials,
+                        enable_thinking=args.thinking,
+                        on_event=on_event,
+                    )
+                if args.apply and res.ok and res.winner_code:
+                    Path(args.file).write_text(res.winner_code, encoding="utf-8")
+                if args.as_json:
+                    print(json.dumps(res.to_dict(), indent=2))
+                else:
+                    print(
+                        f"[PerfForge:{res.language}] ok={res.ok} speedup={res.speedup:.2f}x "
+                        f"({res.baseline_ms:.3f}ms -> {res.winner_ms:.3f}ms) "
+                        f"winner={res.winner_name} wall={res.wall_s:.2f}s sandbox={res.sandbox_backend}"
+                    )
+                if not res.ok:
+                    sys.exit(1)
+                return
+
+            if args.action == "prune":
+                if args.no_llm:
+                    res = await run_prune_forge(
+                        args.repo,
+                        args.verify,
+                        client=None,
+                        extensions=args.ext,
+                        apply_winner=args.apply,
+                        enable_semantic_consolidation=False,
+                        enable_guard_check=False,
+                        on_event=on_event,
+                    )
+                else:
+                    async with TensorFoldClient(base_url=args.url, api_key=args.api_key, model=args.model) as client:
+                        await client.probe()
+                        res = await run_prune_forge(
+                            args.repo,
+                            args.verify,
+                            client=client,
+                            extensions=args.ext,
+                            apply_winner=args.apply,
+                            enable_semantic_consolidation=True,
+                            enable_guard_check=args.guard,
+                            enable_thinking=args.thinking,
+                            on_event=on_event,
+                        )
+                if args.as_json:
+                    print(json.dumps(res.to_dict(), indent=2))
+                else:
+                    print(
+                        f"[PruneForge] ok={res.ok} sloc={res.baseline_sloc}->{res.final_sloc} "
+                        f"(-{res.lines_deleted} lines, -{res.reduction_pct:.1f}%) "
+                        f"verify_ok={res.verify_ok} guard_bugs={res.guard_bugs_found} wall={res.wall_s:.2f}s"
+                    )
+                if not res.verify_ok:
+                    sys.exit(1)
+                return
+
+            if args.action == "chronicle":
+                async with TensorFoldClient(base_url=args.url, api_key=args.api_key, model=args.model) as client:
+                    await client.probe()
+                    res = await run_chronicle_forge(
+                        client,
+                        args.repo,
+                        max_commits=args.max_commits,
+                        pathspec=args.pathspec,
+                        enable_thinking=args.thinking,
+                        on_event=on_event,
+                    )
+                if args.out and res.combined_test_file:
+                    out_p = Path(args.out)
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    out_p.write_text(res.combined_test_file, encoding="utf-8")
+                if args.as_json:
+                    print(json.dumps(res.to_dict(), indent=2))
+                else:
+                    print(
+                        f"[ChronicleForge] ok={res.ok} dual_proven={len(res.proven_properties)}/{res.commits_scanned} "
+                        f"rejected={len(res.rejected_properties)} wall={res.wall_s:.2f}s"
+                    )
+                    for p in res.proven_properties:
+                        print(f"  + {p.commit_sha[:8]} {p.test_name}: {p.commit_subject}")
+                if not res.ok:
+                    sys.exit(1)
+                return
+
+            if args.action == "invariants":
+                if not args.file:
+                    raise SystemExit("`cortheon god invariants` requires `--file <module.py>`")
+                src = Path(args.file).read_text(encoding="utf-8")
+                async with TensorFoldClient(base_url=args.url, api_key=args.api_key, model=args.model) as client:
+                    await client.probe()
+                    res = await run_invariant_forge(
+                        client,
+                        src,
+                        max_invariants=args.max_invariants,
+                        enable_thinking=args.thinking,
+                        on_event=on_event,
+                    )
+                if args.as_json:
+                    print(json.dumps(res.to_dict(), indent=2))
+                else:
+                    print(
+                        f"[InvariantForge] ok={res.ok} proven={len(res.proven)} "
+                        f"refuted={len(res.refuted)} unproven={len(res.unproven)} wall={res.wall_s:.2f}s"
+                    )
+                    for f in res.proven:
+                        print(f"  [PROVEN]  {f.name}: {f.statement}")
+                    for f in res.refuted:
+                        print(f"  [REFUTED] {f.name}: {f.counterexample}")
+                return
+
+        asyncio.run(_run_god())
+        return
+
+    if args.cmd == "auto":
+        async def _run_auto() -> None:
+            _, on_event = make_progress_callback(quiet=args.quiet)
+            cfg = AutoForgeConfig(
+                repo_dir=args.repo,
+                verify_cmd=args.verify,
+                task=args.task,
+                enable_guard=not args.no_guard,
+                perf_file=args.perf_file,
+                perf_harness=args.perf_harness,
+                perf_language=args.perf_lang,
+                enable_prune=bool(args.prune),
+                prune_no_llm=bool(args.prune_no_llm),
+                enable_chronicle=bool(args.chronicle),
+                chronicle_max_commits=args.chronicle_max_commits,
+                chronicle_pathspec=args.chronicle_pathspec,
+                chronicle_out=args.chronicle_out,
+                invariants_file=args.invariants_file,
+                invariants_max=args.invariants_max,
+                num_streams=args.streams,
+                hardware_profile=args.hardware_profile,
+                apply=bool(args.apply),
+                enable_thinking=bool(args.thinking),
+            )
+            needs_llm = bool(
+                args.task
+                or (not args.no_guard)
+                or (args.perf_file and args.perf_harness)
+                or (args.prune and not args.prune_no_llm)
+                or args.chronicle
+                or args.invariants_file
+            )
+            if needs_llm:
+                async with TensorFoldClient(base_url=args.url, api_key=args.api_key, model=args.model) as client:
+                    await client.probe()
+                    res = await run_auto_forge(client, cfg, on_event=on_event)
+            else:
+                res = await run_auto_forge(None, cfg, on_event=on_event)
+            if args.as_json:
+                print(json.dumps(res.to_dict(), indent=2))
+            else:
+                print(
+                    f"[AutoForge] ok={res.ok} stages={','.join(res.stages_run)} "
+                    f"applied={len(res.applied_files)} wall={res.wall_s:.2f}s"
+                    + (f" blocked={res.blocked_reason}" if res.blocked_reason else "")
+                )
+            if not res.ok:
+                sys.exit(1)
+
+        asyncio.run(_run_auto())
+        return
+
     if args.cmd == "solve":
         prompt = args.prompt
         if prompt.startswith("@"):
@@ -639,6 +963,9 @@ def main(argv: Optional[list[str]] = None) -> None:
                 enable_memory=not args.no_memory,
                 card_free=bool(args.card_free),
                 active_repl_probe=bool(args.active_probe),
+                stream=bool(args.stream or args.speculative),
+                speculative=bool(args.speculative) if args.speculative else None,
+                adaptive_compute=bool(args.adaptive),
                 record_flywheel=args.record_flywheel,
                 flywheel_path=Path(args.flywheel_path) if args.flywheel_path else None,
                 hardware_profile=args.hardware,
@@ -646,6 +973,9 @@ def main(argv: Optional[list[str]] = None) -> None:
                 strict_gates=not args.no_strict_gates,
                 gate_min_confidence=args.gate_confidence,
                 gate_min_margin=args.gate_margin,
+                loopcd_enabled=bool(args.enable_loopcd),
+                basalt_answer_room=args.basalt_answer_room,
+                require_secondary_confirm=bool(args.require_secondary_confirm),
             )
             async with FlashForge(cfg) as ff:
                 force = None if args.mode == "auto" else args.mode
@@ -680,7 +1010,6 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     if args.cmd == "agent":
         async def _run_agent() -> None:
-            from .client import TensorFoldClient
             async with FlashForge(ForgeConfig(base_url=args.url)) as ff:
                 ref_client = None
                 if args.referee_url:
